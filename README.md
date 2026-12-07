@@ -1,0 +1,1 @@
+SwiftDesk is a macOS-only remote desktop client with a native Swift UI, built on the RustDesk core. The goal is a better Mac experience than the cross-platform Flutter client, starting with a remote viewer that matches the client's screen instead of letterboxing it.
