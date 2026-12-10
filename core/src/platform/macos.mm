@@ -1,7 +1,6 @@
 #import <AVFoundation/AVFoundation.h>
 #import <AppKit/AppKit.h>
 #import <ApplicationServices/ApplicationServices.h>
-#import <IOKit/pwr_mgt/IOPMLib.h>
 #import <IOKit/hidsystem/IOHIDLib.h>
 #include <Security/Authorization.h>
 #include <Security/AuthorizationTags.h>
@@ -15,31 +14,6 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <unistd.h>
-
-static IOPMAssertionID gDisplaySleepAssertion = 0;
-
-extern "C" void MacPreventDisplaySleep(void) {
-    if (gDisplaySleepAssertion != 0) {
-        return;
-    }
-    IOReturn result = IOPMAssertionCreateWithName(
-        kIOPMAssertionTypeNoDisplaySleep,
-        kIOPMAssertionLevelOn,
-        CFSTR("SwiftDesk remote access"),
-        &gDisplaySleepAssertion
-    );
-    if (result != kIOReturnSuccess) {
-        NSLog(@"SwiftDesk: failed to create display sleep assertion: %d", result);
-        gDisplaySleepAssertion = 0;
-    }
-}
-
-extern "C" void MacAllowDisplaySleep(void) {
-    if (gDisplaySleepAssertion != 0) {
-        IOPMAssertionRelease(gDisplaySleepAssertion);
-        gDisplaySleepAssertion = 0;
-    }
-}
 
 extern "C" bool CanUseNewApiForScreenCaptureCheck() {
     #ifdef NO_InputMonitoringAuthStatus

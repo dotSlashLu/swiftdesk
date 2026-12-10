@@ -234,8 +234,7 @@ pub async fn create_tcp_connection(
     {
         use std::process::Command;
         if let Ok(task) = Command::new("/usr/bin/caffeinate")
-            .arg("-u")
-            .arg("-t 5")
+            .args(["-u", "-t", "5"])
             .spawn()
         {
             super::CHILD_PROCESS.lock().unwrap().push(task);
@@ -702,7 +701,6 @@ pub async fn start_server(is_server: bool, no_server: bool) {
             log::info!(
                 "macOS permissions: screen_recording={screen}, accessibility={accessibility}, input_monitoring={input}"
             );
-            crate::platform::macos::prevent_display_sleep();
         }
         #[cfg(windows)]
         if !crate::is_server() {

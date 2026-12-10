@@ -818,21 +818,6 @@ pub fn get_active_user_home() -> Option<PathBuf> {
     None
 }
 
-extern "C" {
-    fn MacPreventDisplaySleep();
-    fn MacAllowDisplaySleep();
-}
-
-/// Keeps the display awake while the host is serving. This prevents the idle
-/// screen saver / lock path; it cannot undo a manual lock.
-pub fn prevent_display_sleep() {
-    unsafe { MacPreventDisplaySleep() };
-}
-
-pub fn allow_display_sleep() {
-    unsafe { MacAllowDisplaySleep() };
-}
-
 pub fn is_prelogin() -> bool {
     get_active_userid() == "0"
 }

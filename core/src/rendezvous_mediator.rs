@@ -344,6 +344,8 @@ impl RendezvousMediator {
         }
         scrap::codec::test_av1();
         *LAST_NOT_DEPLOYED_REGISTER.lock().await = None;
+        #[cfg(target_os = "macos")]
+        let mut host_wakelock = None;
         loop {
             let timeout = Arc::new(RwLock::new(CONNECT_TIMEOUT));
             let conn_start_time = Instant::now();
@@ -351,6 +353,18 @@ impl RendezvousMediator {
             if !config::option2bool("stop-service", &Config::get_option("stop-service"))
                 && !crate::platform::installing_service()
             {
+                #[cfg(target_os = "macos")]
+                if host_wakelock.is_none() {
+                    // Keep unattended access available while macOS turns off idle displays.
+                    match keepawake::Builder::new()
+                        .idle(true)
+                        .reason("SwiftDesk host availability")
+                        .create()
+                    {
+                        Ok(lock) => host_wakelock = Some(lock),
+                        Err(err) => log::warn!("Failed to keep the host awake: {err:#}"),
+                    }
+                }
                 let mut futs = Vec::new();
                 let servers = Config::get_rendezvous_servers();
                 SHOULD_EXIT.store(false, Ordering::SeqCst);
@@ -381,6 +395,10 @@ impl RendezvousMediator {
                 }
                 join_all(futs).await;
             } else {
+                #[cfg(target_os = "macos")]
+                {
+                    host_wakelock = None;
+                }
                 server.write().unwrap().close_connections();
             }
             Config::reset_online();
