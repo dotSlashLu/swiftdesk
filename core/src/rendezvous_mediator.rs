@@ -2,6 +2,7 @@ use std::{
     collections::{hash_map::RandomState, HashMap, VecDeque},
     hash::BuildHasher,
     net::SocketAddr,
+    num::NonZeroU16,
     sync::{
         atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc, RwLock,
@@ -34,6 +35,7 @@ use base::config::keys::*;
 
 use crate::{
     check_port,
+    common::DEFAULT_DIRECT_ACCESS_PORT,
     server::{check_zombie, new as new_server, ConnectionMeta, ServerPtr},
 };
 
@@ -1416,56 +1418,44 @@ impl RendezvousMediator {
     }
 }
 
-fn get_direct_port() -> i32 {
-    let mut port = Config::get_option("direct-access-port")
-        .parse::<i32>()
-        .unwrap_or(0);
-    if port <= 0 {
-        port = RENDEZVOUS_PORT + 2;
-    }
-    port
+pub(crate) fn configured_direct_access_port() -> Option<NonZeroU16> {
+    Config::get_option(OPTION_DIRECT_ACCESS_PORT).parse().ok()
 }
 
 async fn direct_server(server: ServerPtr) {
     let mut listener = None;
-    let mut port = 0;
+    let mut port = DEFAULT_DIRECT_ACCESS_PORT;
+    let mut failed_port = None;
     loop {
-        let disabled = !option2bool(
-            OPTION_DIRECT_SERVER,
-            &Config::get_option(OPTION_DIRECT_SERVER),
-        ) || option2bool("stop-service", &Config::get_option("stop-service"));
-        if !disabled && listener.is_none() {
-            port = get_direct_port();
-            match hbb_common::tcp::listen_any(port as _).await {
+        let enabled = Config::get_bool_option(OPTION_DIRECT_SERVER)
+            && !Config::get_bool_option("stop-service");
+        let configured_port =
+            configured_direct_access_port().map_or(DEFAULT_DIRECT_ACCESS_PORT, NonZeroU16::get);
+        if (!enabled || port != configured_port) && listener.take().is_some() {
+            log::info!("Exit direct access listen");
+        }
+        if !enabled {
+            failed_port = None;
+        } else if listener.is_none() {
+            port = configured_port;
+            match hbb_common::tcp::listen_any(port).await {
                 Ok(l) => {
+                    log::info!("Direct server listening on: {:?}", l.local_addr());
                     listener = Some(l);
-                    log::info!(
-                        "Direct server listening on: {:?}",
-                        listener.as_ref().map(|l| l.local_addr())
-                    );
+                    failed_port = None;
                 }
-                Err(err) => {
-                    // to-do: pass to ui
+                Err(err) if failed_port != Some(port) => {
+                    failed_port = Some(port);
                     log::error!(
                         "Failed to start direct server on port: {}, error: {}",
                         port,
                         err
                     );
-                    loop {
-                        if port != get_direct_port() {
-                            break;
-                        }
-                        sleep(1.).await;
-                    }
                 }
+                Err(_) => {}
             }
         }
         if let Some(l) = listener.as_mut() {
-            if disabled || port != get_direct_port() {
-                log::info!("Exit direct access listen");
-                listener = None;
-                continue;
-            }
             if let Ok(Ok((stream, addr))) = hbb_common::timeout(1000, l.accept()).await {
                 stream.set_nodelay(true).ok();
                 log::info!("direct access from {}", addr);

@@ -48,7 +48,7 @@ struct HomeView: View {
                         switch page {
                         case .connect:
                             WorkspaceHeading(title: l10n("A little closer to every Mac."),
-                                             subtitle: l10n("Connect with a device ID, or pick up where you left off."))
+                                             subtitle: l10n("Find the device ID under This Mac on the remote device."))
                             connectionCard
                             savedMacs
                         case .host:
@@ -76,7 +76,7 @@ struct HomeView: View {
             Button(l10n("Remove %@", host.displayName), role: .destructive) { hosts.remove(host) }
             Button(l10n("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text(l10n("The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID."))
+            Text(l10n("The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address."))
         }
         .task(id: copied) {
             guard copied != nil else { return }
@@ -175,12 +175,16 @@ struct HomeView: View {
                 }
                 ViewThatFits(in: .horizontal) {
                     HStack(alignment: .top, spacing: 14) {
-                        idField.frame(minWidth: 190)
+                        addressField.frame(minWidth: 190)
                         passwordField.frame(minWidth: 180)
                     }
-                    VStack(alignment: .leading, spacing: 14) { idField; passwordField }
+                    VStack(alignment: .leading, spacing: 14) { addressField; passwordField }
                 }
                 .textFieldStyle(.roundedBorder).controlSize(.large)
+                Text(l10n("For direct connections, enable Direct IP Access in Settings → Network on the remote Mac. Use an IP address (TCP %@ by default), IP:port or domain:port.",
+                          String(NetworkSettings.defaultDirectAccessPort)))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
                 if waitingForSession {
                     VStack(alignment: .leading, spacing: 9) {
                         HStack(spacing: 10) {
@@ -198,7 +202,7 @@ struct HomeView: View {
                 } else {
                     HStack(spacing: 14) {
                         Toggle(l10n("Remember this Mac"), isOn: $rememberHost).toggleStyle(.checkbox)
-                            .help(l10n("Save this device’s ID after a successful connection. Passwords are handled by the core."))
+                            .help(l10n("Save the ID or address after a successful connection. Passwords are handled by the core."))
                         Spacer(minLength: 0)
                         if core.sessionID != nil {
                             Button(l10n("Cancel")) { core.closeSession() }.keyboardShortcut(.cancelAction)
@@ -248,7 +252,7 @@ struct HomeView: View {
                         .foregroundStyle(.secondary)
                         .frame(width: 12)
                         .accessibilityHidden(true)
-                    Text(l10n(forceRelay ? "Connection options · Relay only" : "Connection options"))
+                    Text(l10n(forceRelay ? "Connection options · ID relay" : "Connection options"))
                         .fontWeight(.medium)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -259,8 +263,8 @@ struct HomeView: View {
             .accessibilityValue(l10n(showsConnectionOptions ? "Expanded" : "Collapsed"))
 
             if showsConnectionOptions {
-                Toggle(l10n("Always use a relay for this connection"), isOn: $forceRelay).toggleStyle(.checkbox)
-                Text(l10n("Use when a direct connection is blocked. This preference is remembered for saved Macs."))
+                Toggle(l10n("Always use a relay for device IDs"), isOn: $forceRelay).toggleStyle(.checkbox)
+                Text(l10n("Remembered for saved Macs."))
                     .font(DeskStyle.detail).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -268,14 +272,12 @@ struct HomeView: View {
         .disabled(waitingForSession)
     }
 
-    private var idField: some View {
+    private var addressField: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(l10n("Device ID")).fontWeight(.medium)
-            TextField(l10n("Device ID"), text: $peerID, prompt: Text(l10n("Enter a remote ID")))
+            Text(l10n("Device ID / IP address")).fontWeight(.medium)
+            TextField(l10n("Device ID / IP address"), text: $peerID, prompt: Text(l10n("Enter an ID or address")))
                 .font(DeskStyle.body.monospacedDigit()).focused($focusedField, equals: .peerID)
                 .disabled(waitingForSession || core.sessionID != nil)
-            Text(l10n("Shown under This Mac on the remote device.")).font(DeskStyle.detail).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -302,7 +304,7 @@ struct HomeView: View {
                 HStack(spacing: 12) {
                     HStack(spacing: 7) {
                         Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
-                        TextField(l10n("Search by name or device ID"), text: $search).textFieldStyle(.plain)
+                        TextField(l10n("Search by name, ID or address"), text: $search).textFieldStyle(.plain)
                         if !search.isEmpty {
                             Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
                                 .buttonStyle(.plain).foregroundStyle(.tertiary).accessibilityLabel(l10n("Clear search"))
@@ -324,7 +326,7 @@ struct HomeView: View {
                         }
                     }
                 }
-                Text(l10n("Device IDs stay on this Mac. A saved device’s online status is checked when you connect."))
+                Text(l10n("Saved IDs and addresses stay on this Mac."))
                     .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -336,7 +338,7 @@ struct HomeView: View {
                 .font(.system(size: 28, weight: .ultraLight)).foregroundStyle(DeskStyle.accent.opacity(0.7)).padding(.bottom, 3)
             Text(l10n(hosts.hosts.isEmpty ? "Your Macs will feel right at home." : "No matching Macs")).fontWeight(.medium)
             Text(l10n(hosts.hosts.isEmpty ? "Add a Mac now, or remember one after your first connection."
-                 : favoritesOnly && search.isEmpty ? "Star a saved Mac to keep it close." : "Try a different name or device ID."))
+                 : favoritesOnly && search.isEmpty ? "Star a saved Mac to keep it close." : "Try a different name, ID or address."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
             if hosts.hosts.isEmpty {
                 Button(l10n("Add Your First Mac")) { editor = EditorRequest() }.padding(.top, 5)
@@ -360,7 +362,7 @@ struct HomeView: View {
                         Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.orange).accessibilityLabel(l10n("Favorite"))
                     }
                 }
-                HStack(spacing: 6) { Text(host.id).monospacedDigit(); if host.forceRelay { Text(l10n("· Relay")) } }
+                HStack(spacing: 6) { Text(host.id).monospacedDigit(); if host.forceRelay { Text(l10n("· ID relay")) } }
                     .font(DeskStyle.detail).foregroundStyle(.secondary)
                 Text(host.lastConnected.map {
                     l10n("Last connected %@", $0.formatted(.relative(presentation: .named).locale(l10n.locale)))
@@ -375,7 +377,7 @@ struct HomeView: View {
                 Button(l10n("Use in Quick Connect")) { peerID = host.id; password = ""; forceRelay = host.forceRelay; focusedField = .password }
                 Button(l10n(host.favorite ? "Remove from Favorites" : "Add to Favorites")) { hosts.toggleFavorite(host) }
                 Button(l10n("Edit Mac…")) { editor = EditorRequest(host: host) }
-                Button(l10n("Copy Device ID")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(host.id, forType: .string) }
+                Button(l10n("Copy ID or Address")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(host.id, forType: .string) }
                 Divider()
                 Button(l10n("Remove…"), role: .destructive) { removingHost = host; confirmsRemoval = true }
             } label: { Image(systemName: "ellipsis").frame(width: 16, height: 24) }
@@ -505,7 +507,7 @@ private struct SavedHostEditor: View {
                 Image(systemName: "desktopcomputer").font(.system(size: 26, weight: .light)).foregroundStyle(DeskStyle.accent)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(l10n(host == nil ? "Keep a Mac close." : "Edit saved Mac")).font(.title2.weight(.semibold))
-                    Text(l10n("A familiar name. One less ID to remember.")).foregroundStyle(.secondary)
+                    Text(l10n("Give the Mac a name you’ll recognize.")).foregroundStyle(.secondary)
                 }
             }
             VStack(alignment: .leading, spacing: 14) {
@@ -514,18 +516,19 @@ private struct SavedHostEditor: View {
                     TextField(l10n("e.g. Studio Mac mini"), text: $name).focused($focused)
                 }
                 VStack(alignment: .leading, spacing: 6) {
-                    Text(l10n("Device ID")).fontWeight(.medium)
-                    TextField(l10n("ID shown on the remote Mac"), text: $peerID).disabled(host != nil).monospacedDigit()
+                    Text(l10n("Device ID / IP address")).fontWeight(.medium)
+                    TextField(l10n("Device ID / IP address"), text: $peerID, prompt: Text(l10n("Enter an ID or address")))
+                        .disabled(host != nil).monospacedDigit()
                     if duplicate {
-                        Text(l10n("This device ID is already saved. Edit the existing Mac from its options menu."))
+                        Text(l10n("This ID or address is already saved. Edit the existing Mac from its options menu."))
                             .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 Toggle(l10n("Add to Favorites"), isOn: $favorite)
-                Toggle(l10n("Always use a relay"), isOn: $relay)
+                Toggle(l10n("Always use a relay for device IDs"), isOn: $relay)
             }
             .textFieldStyle(.roundedBorder).controlSize(.large).toggleStyle(.checkbox)
-            Text(l10n("Only the name, device ID and connection preferences are saved here. Passwords are handled separately by the connection service."))
+            Text(l10n("The connection service manages passwords for saved Macs."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {

@@ -9,7 +9,6 @@ enum SettingsSnapshot {
         let core = CoreClient.shared
         core.isPreview = true
         core.usePreviewStatus()
-        core.network = NetworkSettings(rendezvous: "hbbs.example.com", relay: "hbbr.example.com")
         let access = HostAccess(core: core, defaults: nil)
         let ready = arguments.contains("--snapshot-ready")
         let viewOnly = arguments.contains("--snapshot-view-only")
@@ -41,9 +40,12 @@ enum SettingsSnapshot {
             if workspace {
                 SnapshotWorkspace(isHost: arguments.contains("--screenshot-host"))
             } else {
-                SettingsView(previewTab: arguments.contains("--screenshot-general") ? .general
-                             : arguments.contains("--screenshot-log") ? .log
-                             : arguments.contains("--screenshot-permissions") ? .permissions : .network)
+                SettingsView(
+                    previewTab: arguments.contains("--screenshot-general") ? .general
+                        : arguments.contains("--screenshot-log") ? .log
+                        : arguments.contains("--screenshot-permissions") ? .permissions : .network,
+                    previewNetwork: NetworkSettings(rendezvous: "hbbs.example.com", relay: "hbbr.example.com")
+                )
             }
         }
         .environmentObject(core).environmentObject(access).environmentObject(hosts)

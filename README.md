@@ -55,11 +55,19 @@ remaining manual lock/unlock checks.
 ## Connect and remember Macs
 
 The Connect workspace has a quick connection form and a local Saved Macs list.
-Add a device by ID, give it a familiar name, star it, or search by name and ID.
+Add a device by ID or address, give it a familiar name, star it, or search by
+name, ID or address.
 Successful connections can be remembered automatically. Each saved Mac retains
 its own relay preference and last connection time. Existing last-used IDs migrate
 once; removing a saved Mac does not restore it on the next launch. This list
 stores device metadata, not passwords, and does not claim to detect online status.
+
+For direct connections, enable **Settings → Network → Direct IP Access** on the
+remote Mac and click **Apply**. The Connect form accepts an IP address at the
+default TCP port `21118`, or an explicit address such as `192.168.1.10:21120` or
+`mac.example.com:21118`. Direct connections reach the host over a network such
+as a LAN or VPN, bypassing the ID server and relay. The host requires a
+connection password.
 
 ## Set up this Mac as a host
 

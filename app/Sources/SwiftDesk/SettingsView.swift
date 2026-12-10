@@ -38,7 +38,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
     var subtitle: String {
         switch self {
         case .general: "App language, remote display and host service settings."
-        case .network: "Choose the servers this Mac uses to connect."
+        case .network: "Set up servers and direct access for this Mac."
         case .security: "Who can connect, and how they prove it."
         case .permissions: "Choose what a connection can do on this Mac."
         case .log: "Connection events and errors from this core."
@@ -49,13 +49,16 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 
 struct SettingsView: View {
     var previewTab: SettingsTab? = nil
+    var previewNetwork: NetworkSettings? = nil
     private var activeTab: SettingsTab { previewTab ?? tab }
     @EnvironmentObject private var core: CoreClient
     @Environment(\.l10n) private var l10n
     @AppStorage("settingsTab") private var tab = SettingsTab.network
     @AppStorage(AppLanguage.storageKey) private var appLanguage = AppLanguage.system
-    @State private var savedNetwork = NetworkSettings()
-    @State private var didLoad = false
+    @State private var network = NetworkSettings()
+    @State private var savedNetwork: NetworkSettings?
+    @State private var networkError: LocalizedMessage?
+    @State private var savingNetwork = false
     @State private var showKey = false
     @State private var savedPulse = false
     @State private var newPermanentPassword = ""
@@ -64,17 +67,19 @@ struct SettingsView: View {
     @State private var changingApproval = false
     @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.standard
 
-    private var isDirty: Bool { core.network != savedNetwork }
+    private var isDirty: Bool { savedNetwork.map { $0 != network } ?? false }
+
+    private var canEditNetwork: Bool { core.connected && savedNetwork != nil && !savingNetwork }
 
     private var keyIsValid: Bool {
-        let key = core.network.key.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = network.key.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !key.isEmpty else { return true }
         guard let data = Data(base64Encoded: key) else { return false }
         return data.count == 32
     }
 
     private var isSelfHosted: Bool {
-        !core.network.rendezvous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        !network.rendezvous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -86,18 +91,11 @@ struct SettingsView: View {
         .frame(width: 860, height: 640)
         .font(DeskStyle.body)
         .background(Color(nsColor: .windowBackgroundColor))
-        .onAppear {
-            if core.isPreview {
-                savedNetwork = core.network
-                didLoad = true
+        .onChange(of: core.connected, initial: true) { _, connected in
+            if connected {
+                loadNetworkSettings()
             } else {
-                core.loadNetworkSettings()
-            }
-        }
-        .onChange(of: core.network) { _, newValue in
-            if !didLoad && newValue != NetworkSettings() {
-                savedNetwork = newValue
-                didLoad = true
+                savedNetwork = nil
             }
         }
     }
@@ -181,6 +179,24 @@ struct SettingsView: View {
 
     // MARK: - Network
 
+    private func loadNetworkSettings() {
+        networkError = nil
+        if let previewNetwork {
+            network = previewNetwork
+            savedNetwork = previewNetwork
+            return
+        }
+        core.loadNetworkSettings { result in
+            switch result {
+            case .success(let settings):
+                network = settings
+                savedNetwork = settings
+            case .failure(let error):
+                networkError = LocalizedMessage(error: error)
+            }
+        }
+    }
+
     private var networkPane: some View {
         VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 8) {
@@ -188,7 +204,7 @@ struct SettingsView: View {
                     .font(DeskStyle.detail)
                 Text(l10n(isSelfHosted ? "Self-hosted" : "RustDesk public network"))
                     .font(DeskStyle.detail.weight(.medium))
-                if isSelfHosted, let host = core.network.rendezvous.split(separator: ":").first {
+                if isSelfHosted, let host = network.rendezvous.split(separator: ":").first {
                     Text("· \(host)")
                         .font(DeskStyle.detail)
                         .foregroundStyle(.secondary)
@@ -201,20 +217,41 @@ struct SettingsView: View {
                 SettingsField(
                     l10n("ID server"),
                     placeholder: "hbbs.example.com",
-                    text: $core.network.rendezvous
+                    text: $network.rendezvous
                 )
                 SettingsDivider()
                 SettingsField(
                     l10n("Relay"),
                     placeholder: l10n("Optional — hbbr.example.com"),
-                    text: $core.network.relay
+                    text: $network.relay
                 )
                 SettingsDivider()
                 SettingsField(
                     l10n("API"),
                     placeholder: l10n("Optional — https://api.example.com"),
-                    text: $core.network.api
+                    text: $network.api
                 )
+            }
+
+            SettingsCard(l10n("Direct IP Access")) {
+                SettingsToggle(l10n("Allow direct connections to this Mac"), isOn: $network.directAccessEnabled)
+                Text(l10n("Connect to this Mac by IP address over your local network or VPN."))
+                    .font(DeskStyle.detail)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.top, 4)
+                    .padding(.bottom, 10)
+                SettingsField(
+                    l10n("TCP port"),
+                    placeholder: l10n("Default (%@)", String(NetworkSettings.defaultDirectAccessPort)),
+                    text: $network.directAccessPort
+                )
+                if !network.directAccessPortIsValid {
+                    Text(l10n("Enter a TCP port between 1 and 65535."))
+                        .font(DeskStyle.detail)
+                        .foregroundStyle(.orange)
+                        .padding(.leading, settingsLabelWidth + 8)
+                }
             }
 
             SettingsCard(l10n("Encryption")) {
@@ -224,10 +261,10 @@ struct SettingsView: View {
                         .foregroundStyle(.secondary)
                     Group {
                         if showKey {
-                            TextField(l10n("Printed by hbbs"), text: $core.network.key)
+                            TextField(l10n("Printed by hbbs"), text: $network.key)
                                 .font(DeskStyle.body.monospaced())
                         } else {
-                            SecureField(l10n("Printed by hbbs"), text: $core.network.key)
+                            SecureField(l10n("Printed by hbbs"), text: $network.key)
                                 .font(DeskStyle.body.monospaced())
                         }
                     }
@@ -243,7 +280,7 @@ struct SettingsView: View {
 
                     Button {
                         NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(core.network.key, forType: .string)
+                        NSPasteboard.general.setString(network.key, forType: .string)
                     } label: {
                         Image(systemName: "doc.on.doc")
                     }
@@ -264,9 +301,9 @@ struct SettingsView: View {
 
             DisclosureGroup {
                 VStack(alignment: .leading, spacing: 10) {
-                    SettingsToggle(l10n("Allow WebSocket"), isOn: $core.network.allowWebSocket)
-                    SettingsToggle(l10n("Allow insecure TLS fallback"), isOn: $core.network.allowInsecureTLS)
-                    SettingsToggle(l10n("Disable UDP"), isOn: $core.network.disableUDP)
+                    SettingsToggle(l10n("Allow WebSocket"), isOn: $network.allowWebSocket)
+                    SettingsToggle(l10n("Allow insecure TLS fallback"), isOn: $network.allowInsecureTLS)
+                    SettingsToggle(l10n("Disable UDP"), isOn: $network.disableUDP)
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.top, 8)
@@ -281,13 +318,14 @@ struct SettingsView: View {
                 }
             }
         }
+        .disabled(!canEditNetwork)
     }
 
     private var transportSummary: String {
         var parts: [String] = []
-        if core.network.allowWebSocket { parts.append("WebSocket") }
-        if core.network.allowInsecureTLS { parts.append(l10n("TLS fallback")) }
-        if core.network.disableUDP { parts.append(l10n("UDP off")) }
+        if network.allowWebSocket { parts.append("WebSocket") }
+        if network.allowInsecureTLS { parts.append(l10n("TLS fallback")) }
+        if network.disableUDP { parts.append(l10n("UDP off")) }
         return parts.isEmpty ? l10n("Default") : parts.joined(separator: " · ")
     }
 
@@ -504,47 +542,80 @@ struct SettingsView: View {
 
     // MARK: - Footer
 
+    private func applyNetworkSettings() {
+        var pending = network
+        pending.directAccessPort = network.trimmedDirectAccessPort
+        savingNetwork = true
+        networkError = nil
+        core.saveNetworkSettings(pending) { result in
+            savingNetwork = false
+            switch result {
+            case .success:
+                network = pending
+                savedNetwork = pending
+                withAnimation(.easeOut(duration: 0.2)) { savedPulse = true }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                    withAnimation(.easeIn(duration: 0.2)) { savedPulse = false }
+                }
+            case .failure(let error):
+                networkError = LocalizedMessage(error: error)
+            }
+        }
+    }
+
     private var footer: some View {
         HStack(spacing: 10) {
-            if !keyIsValid {
-                Label(l10n("Key must be 32 bytes of base64."), systemImage: "exclamationmark.triangle.fill")
-                    .font(DeskStyle.detail)
-                    .foregroundStyle(.orange)
-            } else if savedPulse {
-                Label(l10n("Applied"), systemImage: "checkmark.circle.fill")
-                    .font(DeskStyle.detail)
-                    .foregroundStyle(.green)
-            } else if isDirty {
-                Text(l10n("Unsaved changes"))
-                    .font(DeskStyle.detail)
-                    .foregroundStyle(.secondary)
-            } else {
-                Text(l10n("Changes are applied to new connections."))
-                    .font(DeskStyle.detail)
-                    .foregroundStyle(.secondary)
-            }
+            networkApplyStatus
             Spacer()
-            Button(l10n("Revert")) {
-                core.network = savedNetwork
-            }
-            .disabled(!isDirty)
-            Button(l10n("Apply")) {
-                let pending = core.network
-                core.saveNetworkSettings { success in
-                    guard success else { return }
-                    savedNetwork = pending
-                    withAnimation(.easeOut(duration: 0.2)) { savedPulse = true }
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
-                        withAnimation(.easeIn(duration: 0.2)) { savedPulse = false }
-                    }
+            if !core.connected {
+                Button(l10n("Reconnect")) { core.connect() }
+            } else if savedNetwork == nil, networkError != nil {
+                Button(l10n("Retry"), action: loadNetworkSettings)
+            } else {
+                Button(l10n("Revert")) {
+                    if let savedNetwork { network = savedNetwork }
+                    networkError = nil
                 }
+                .disabled(!canEditNetwork || !isDirty)
+                Button(l10n("Apply"), action: applyNetworkSettings)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canEditNetwork || !isDirty || !keyIsValid || !network.directAccessPortIsValid)
             }
-            .buttonStyle(.borderedProminent)
-            .disabled(!isDirty || !keyIsValid)
         }
         .padding(.horizontal, 26)
         .padding(.vertical, 12)
         .background(.bar)
+    }
+
+    @ViewBuilder
+    private var networkApplyStatus: some View {
+        if !core.connected {
+            Text(l10n("Not connected to the SwiftDesk core"))
+                .font(DeskStyle.detail)
+                .foregroundStyle(.secondary)
+        } else if let networkError {
+            Label(l10n.message(networkError), systemImage: "exclamationmark.circle")
+                .font(DeskStyle.detail)
+                .foregroundStyle(.orange)
+        } else if savedNetwork == nil || savingNetwork {
+            ProgressView().controlSize(.small)
+        } else if !keyIsValid {
+            Label(l10n("Key must be 32 bytes of base64."), systemImage: "exclamationmark.triangle.fill")
+                .font(DeskStyle.detail)
+                .foregroundStyle(.orange)
+        } else if isDirty {
+            Text(l10n("Unsaved changes"))
+                .font(DeskStyle.detail)
+                .foregroundStyle(.secondary)
+        } else if savedPulse {
+            Label(l10n("Applied"), systemImage: "checkmark.circle.fill")
+                .font(DeskStyle.detail)
+                .foregroundStyle(.green)
+        } else {
+            Text(l10n("Changes are applied to new connections."))
+                .font(DeskStyle.detail)
+                .foregroundStyle(.secondary)
+        }
     }
 }
 
@@ -598,7 +669,8 @@ private struct SettingsField: View {
             Text(label)
                 .frame(width: settingsLabelWidth, alignment: .leading)
                 .foregroundStyle(.secondary)
-            TextField(placeholder, text: $text)
+            TextField(label, text: $text, prompt: Text(placeholder))
+                .labelsHidden()
                 .textFieldStyle(.roundedBorder)
         }
         .padding(.vertical, 3)

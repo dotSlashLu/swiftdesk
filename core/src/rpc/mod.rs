@@ -20,7 +20,13 @@
 //! | optional UTF-8 display name (remaining bytes) |
 //! ```
 
-use base::message_proto::*;
+use base::{
+    config::keys::{
+        OPTION_ALLOW_INSECURE_TLS_FALLBACK, OPTION_ALLOW_WEBSOCKET, OPTION_DIRECT_ACCESS_PORT,
+        OPTION_DIRECT_SERVER, OPTION_DISABLE_UDP,
+    },
+    message_proto::*,
+};
 use hbb_common::{
     config::Config,
     log,
@@ -36,6 +42,7 @@ use hbb_common::{
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
+    num::NonZeroU16,
     path::PathBuf,
     sync::{Arc, Mutex},
     time::Duration,
@@ -431,42 +438,14 @@ async fn dispatch(msg: Value) {
             "relay-server": Config::get_option("relay-server"),
             "api-server": Config::get_option("api-server"),
             "key": Config::get_option("key"),
-            "allow-websocket": Config::get_option(hbb_common::config::keys::OPTION_ALLOW_WEBSOCKET),
-            "allow-insecure-tls-fallback": Config::get_option(hbb_common::config::keys::OPTION_ALLOW_INSECURE_TLS_FALLBACK),
-            "disable-udp": Config::get_option("disable-udp"),
+            (OPTION_ALLOW_WEBSOCKET): Config::get_option(OPTION_ALLOW_WEBSOCKET),
+            (OPTION_ALLOW_INSECURE_TLS_FALLBACK): Config::get_option(OPTION_ALLOW_INSECURE_TLS_FALLBACK),
+            (OPTION_DISABLE_UDP): Config::get_option(OPTION_DISABLE_UDP),
+            (OPTION_DIRECT_SERVER): Config::get_option(OPTION_DIRECT_SERVER),
+            (OPTION_DIRECT_ACCESS_PORT): crate::rendezvous_mediator::configured_direct_access_port()
+                .map(|port| port.to_string()).unwrap_or_default(),
         })),
-        "settings.set" => match params.get("values").and_then(|value| value.as_object()) {
-            Some(values) => {
-                const NETWORK_KEYS: &[&str] = &[
-                    "custom-rendezvous-server",
-                    "relay-server",
-                    "api-server",
-                    "key",
-                    "allow-websocket",
-                    "allow-insecure-tls-fallback",
-                    "disable-udp",
-                ];
-                let mut options = Config::get_options();
-                for (key, value) in values {
-                    if !NETWORK_KEYS.contains(&key.as_str()) {
-                        continue;
-                    }
-                    match value.as_str() {
-                        Some("") | None => {
-                            options.remove(key);
-                        }
-                        Some(value) => {
-                            options.insert(key.clone(), value.to_owned());
-                        }
-                    }
-                }
-                match crate::ipc::set_options_async(options).await {
-                    Ok(()) => Ok(json!({ "ok": true })),
-                    Err(err) => Err(format!("failed to apply settings: {err}")),
-                }
-            }
-            None => Err("values is required".to_owned()),
-        },
+        "settings.set" => set_network_settings(&params).await,
         "host.set_password" => match params.get("password").and_then(|value| value.as_str()) {
             Some(password) if Config::set_permanent_password(password) => Ok(json!({ "ok": true })),
             Some(_) => Err("failed to set the permanent password".to_owned()),
@@ -493,6 +472,50 @@ async fn dispatch(msg: Value) {
         (None, Ok(_)) => return,
     };
     send_text(response.to_string());
+}
+
+async fn set_network_settings(params: &Value) -> Result<Value, String> {
+    const NETWORK_KEYS: &[&str] = &[
+        "custom-rendezvous-server",
+        "relay-server",
+        "api-server",
+        "key",
+        OPTION_ALLOW_WEBSOCKET,
+        OPTION_ALLOW_INSECURE_TLS_FALLBACK,
+        OPTION_DISABLE_UDP,
+        OPTION_DIRECT_SERVER,
+        OPTION_DIRECT_ACCESS_PORT,
+    ];
+    let values = params
+        .get("values")
+        .and_then(Value::as_object)
+        .ok_or("values is required")?;
+    if let Some(port) = values.get(OPTION_DIRECT_ACCESS_PORT) {
+        match port {
+            Value::Null => {}
+            Value::String(port) if port.is_empty() || port.parse::<NonZeroU16>().is_ok() => {}
+            _ => return Err("Enter a TCP port between 1 and 65535.".to_owned()),
+        }
+    }
+
+    let mut options = Config::get_options();
+    for (key, value) in values {
+        if !NETWORK_KEYS.contains(&key.as_str()) {
+            continue;
+        }
+        match value.as_str() {
+            Some("") | None => {
+                options.remove(key);
+            }
+            Some(value) => {
+                options.insert(key.clone(), value.to_owned());
+            }
+        }
+    }
+    crate::ipc::set_options_async(options)
+        .await
+        .map_err(|error| format!("failed to apply settings: {error}"))?;
+    Ok(json!({ "ok": true }))
 }
 
 fn status() -> Value {
@@ -641,6 +664,43 @@ mod viewport_tests {
             // Consume the signal in the test; do not start or stop a real host service.
             SHUTDOWN.notified().await;
         }).await.unwrap();
+        drop(client);
+        task.await.unwrap().unwrap();
+        *OUT.lock().unwrap() = None;
+    }
+
+    #[tokio::test]
+    async fn network_settings_expose_direct_access_and_reject_out_of_range_ports() {
+        let _guard = UI_TEST.lock().await;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_client(server));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let get = json!({ "id": 1, "method": "settings.get" });
+            client
+                .write_all(&encode_frame(0, get.to_string().as_bytes()))
+                .await
+                .unwrap();
+            let settings = next_response(&mut client, 1).await;
+            assert!(settings["result"][OPTION_DIRECT_SERVER].is_string());
+            assert!(settings["result"][OPTION_DIRECT_ACCESS_PORT].is_string());
+
+            for (id, port) in [(2, "0"), (3, "65536")] {
+                let set = json!({ "id": id, "method": "settings.set", "params": { "values": {
+                    (OPTION_DIRECT_SERVER): "Y", (OPTION_DIRECT_ACCESS_PORT): port,
+                }}});
+                client
+                    .write_all(&encode_frame(0, set.to_string().as_bytes()))
+                    .await
+                    .unwrap();
+                let response = next_response(&mut client, id).await;
+                assert_eq!(
+                    response["error"]["message"],
+                    "Enter a TCP port between 1 and 65535."
+                );
+            }
+        })
+        .await
+        .unwrap();
         drop(client);
         task.await.unwrap().unwrap();
         *OUT.lock().unwrap() = None;

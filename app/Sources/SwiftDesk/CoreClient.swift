@@ -30,7 +30,9 @@ struct LoginHelperPermission: Decodable, Equatable {
     }
 }
 
-struct NetworkSettings: Equatable, Codable {
+struct NetworkSettings: Equatable {
+    static let defaultDirectAccessPort = 21118
+
     var rendezvous = ""
     var relay = ""
     var api = ""
@@ -38,6 +40,17 @@ struct NetworkSettings: Equatable, Codable {
     var allowWebSocket = false
     var allowInsecureTLS = false
     var disableUDP = false
+    var directAccessEnabled = false
+    var directAccessPort = ""
+
+    var trimmedDirectAccessPort: String {
+        directAccessPort.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    var directAccessPortIsValid: Bool {
+        let port = trimmedDirectAccessPort
+        return port.isEmpty || (UInt16(port) ?? 0) > 0
+    }
 }
 
 struct PeerDisplay: Equatable, Identifiable {
@@ -129,7 +142,6 @@ final class CoreClient: ObservableObject {
     @Published private(set) var peerSupportsAdaptiveDisplay = false
     @Published private(set) var peerHostname = ""
     @Published private(set) var logLines: [String] = []
-    @Published var network = NetworkSettings()
     var isPreview = false
 
     var hasRemoteSession: Bool { sessionID != nil || connectionState == "connecting" }
@@ -310,27 +322,28 @@ final class CoreClient: ObservableObject {
         }
     }
 
-    func loadNetworkSettings() {
+    func loadNetworkSettings(completion: @escaping (Result<NetworkSettings, Error>) -> Void) {
         request("settings.get") { result in
-            guard case .success(let value) = result, let dict = value as? [String: Any] else {
-                if case .failure(let error) = result {
-                    self.lastError = LocalizedMessage(error: error)
+            completion(result.flatMap { value in
+                guard let dict = value as? [String: Any] else {
+                    return .failure(CoreError.requestFailed("Couldn’t load network settings."))
                 }
-                return
-            }
-            self.network = NetworkSettings(
-                rendezvous: dict["custom-rendezvous-server"] as? String ?? "",
-                relay: dict["relay-server"] as? String ?? "",
-                api: dict["api-server"] as? String ?? "",
-                key: dict["key"] as? String ?? "",
-                allowWebSocket: (dict["allow-websocket"] as? String) == "Y",
-                allowInsecureTLS: (dict["allow-insecure-tls-fallback"] as? String) == "Y",
-                disableUDP: (dict["disable-udp"] as? String) == "Y"
-            )
+                return .success(NetworkSettings(
+                    rendezvous: dict["custom-rendezvous-server"] as? String ?? "",
+                    relay: dict["relay-server"] as? String ?? "",
+                    api: dict["api-server"] as? String ?? "",
+                    key: dict["key"] as? String ?? "",
+                    allowWebSocket: (dict["allow-websocket"] as? String) == "Y",
+                    allowInsecureTLS: (dict["allow-insecure-tls-fallback"] as? String) == "Y",
+                    disableUDP: (dict["disable-udp"] as? String) == "Y",
+                    directAccessEnabled: (dict["direct-server"] as? String) == "Y",
+                    directAccessPort: dict["direct-access-port"] as? String ?? ""
+                ))
+            })
         }
     }
 
-    func saveNetworkSettings(completion: ((Bool) -> Void)? = nil) {
+    func saveNetworkSettings(_ network: NetworkSettings, completion: @escaping (Result<Void, Error>) -> Void) {
         let values: [String: String] = [
             "custom-rendezvous-server": network.rendezvous.trimmingCharacters(in: .whitespacesAndNewlines),
             "relay-server": network.relay.trimmingCharacters(in: .whitespacesAndNewlines),
@@ -339,17 +352,15 @@ final class CoreClient: ObservableObject {
             "allow-websocket": network.allowWebSocket ? "Y" : "N",
             "allow-insecure-tls-fallback": network.allowInsecureTLS ? "Y" : "N",
             "disable-udp": network.disableUDP ? "Y" : "N",
+            "direct-server": network.directAccessEnabled ? "Y" : "N",
+            "direct-access-port": network.trimmedDirectAccessPort,
         ]
         log("saving network settings")
         request("settings.set", ["values": values]) { result in
-            if case .failure(let error) = result {
-                self.lastError = LocalizedMessage(error: error)
-                completion?(false)
-            } else {
+            completion(result.map { _ in
                 self.lastError = nil
-                self.log("network settings saved; rendezvous restarting")
-                completion?(true)
-            }
+                self.log("network settings saved")
+            })
         }
     }
 
@@ -496,7 +507,7 @@ final class CoreClient: ObservableObject {
 
     func startSession(peer: String, password: String, forceRelay: Bool) {
         guard !peer.isEmpty else {
-            lastError = "Enter a remote ID"
+            lastError = "Enter an ID or address"
             return
         }
         guard connected else {
