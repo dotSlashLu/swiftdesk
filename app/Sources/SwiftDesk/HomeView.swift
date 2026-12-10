@@ -1,0 +1,546 @@
+import AppKit
+import SwiftUI
+
+enum HomePage: String { case connect, host }
+
+struct HomeView: View {
+    private enum Field: Hashable { case peerID, password }
+    private enum Credential: Equatable { case deviceID, password }
+    private struct EditorRequest: Identifiable {
+        let id = UUID()
+        var host: SavedHost?
+    }
+
+    @Binding var page: HomePage
+    let waitingForSession: Bool
+    @Binding var peerID: String
+    @Binding var password: String
+    @Binding var forceRelay: Bool
+    @Binding var rememberHost: Bool
+    let connect: () -> Void
+
+    @EnvironmentObject private var core: CoreClient
+    @EnvironmentObject private var hosts: SavedHosts
+    @EnvironmentObject private var access: HostAccess
+    @Environment(\.openSettings) private var openSettings
+    @Environment(\.l10n) private var l10n
+    @AppStorage("settingsTab") private var settingsTab = SettingsTab.network
+    @FocusState private var focusedField: Field?
+    @State private var showsConnectionOptions = false
+    @State private var showsPassword = false
+    @State private var copied: Credential?
+    @State private var search = ""
+    @State private var favoritesOnly = false
+    @State private var editor: EditorRequest?
+    @State private var removingHost: SavedHost?
+    @State private var confirmsRemoval = false
+
+    private var hostRunning: Bool { core.connected && core.status?.hostRunning == true }
+    private var matchingHosts: [SavedHost] { hosts.matching(search, favoritesOnly: favoritesOnly) }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            sidebar
+            Divider()
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 25) {
+                        switch page {
+                        case .connect:
+                            WorkspaceHeading(title: l10n("A little closer to every Mac."),
+                                             subtitle: l10n("Connect with a device ID, or pick up where you left off."))
+                            connectionCard
+                            savedMacs
+                        case .host:
+                            WorkspaceHeading(eyebrow: l10n("This Mac"), title: l10n("Share on your terms."),
+                                             subtitle: l10n("Choose what a connection can do, then share your ID and password."))
+                            hostReadiness
+                            hostIdentity
+                            HostSetupView()
+                            unattendedAccess
+                        }
+                    }
+                    .padding(geometry.size.width < 660 ? 24 : 34)
+                    .frame(maxWidth: 900, alignment: .leading)
+                    .frame(maxWidth: .infinity, alignment: .top)
+                }
+            }
+        }
+        .background(Color(nsColor: .windowBackgroundColor))
+        .font(DeskStyle.body)
+        .tint(DeskStyle.accent)
+        .sheet(item: $editor) { request in
+            SavedHostEditor(host: request.host).environmentObject(hosts)
+        }
+        .confirmationDialog(l10n("Remove saved Mac?"), isPresented: $confirmsRemoval, presenting: removingHost) { host in
+            Button(l10n("Remove %@", host.displayName), role: .destructive) { hosts.remove(host) }
+            Button(l10n("Cancel"), role: .cancel) {}
+        } message: { _ in
+            Text(l10n("The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID."))
+        }
+        .task(id: copied) {
+            guard copied != nil else { return }
+            try? await Task.sleep(for: .seconds(1.5))
+            if !Task.isCancelled { copied = nil }
+        }
+        .onChange(of: page, initial: true) { _, page in
+            showsPassword = false
+            copied = nil
+            focusedField = page == .connect && peerID.isEmpty ? .peerID : nil
+        }
+        .onChange(of: core.passwordRequested) { _, needsPassword in
+            if needsPassword { password = ""; focusedField = .password }
+        }
+    }
+
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 10) {
+                BrandMark()
+                    .frame(width: 38, height: 38)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("SwiftDesk").font(.system(size: 17, weight: .semibold, design: .rounded))
+                    Text(l10n("Your Macs, connected"))
+                        .font(DeskStyle.detail).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 18).padding(.top, 22).padding(.bottom, 30)
+            navigation(l10n("Connect"), icon: "square.grid.2x2", page: .connect)
+            navigation(l10n("This Mac"), icon: "desktopcomputer", page: .host)
+            Spacer()
+            VStack(alignment: .leading, spacing: 8) {
+                Image(systemName: "hand.raised").font(.system(size: 16)).foregroundStyle(.secondary)
+                Text(l10n(page == .connect ? "Made for your next connection." : "Your Mac. Your permissions."))
+                    .fontWeight(.medium).fixedSize(horizontal: false, vertical: true)
+                Text(l10n(page == .connect
+                     ? "This Mac doesn’t need screen or control permissions to connect to another one."
+                     : "You can grant, skip or revoke each permission independently."))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(16).frame(maxWidth: .infinity, alignment: .leading)
+            .background(.primary.opacity(0.025), in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 14).padding(.bottom, 18)
+            Divider().padding(.horizontal, 18)
+            HStack(spacing: 7) {
+                Circle().fill(core.connected ? Color.green : Color.orange).frame(width: 6, height: 6)
+                    .accessibilityHidden(true)
+                Text(l10n(core.restartingCore ? "Restarting service…" : core.connected ? "Service connected" : "Service offline"))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                Button { openSettings() } label: { Image(systemName: "gearshape").font(.system(size: 13)) }
+                    .buttonStyle(.plain).help(l10n("Open SwiftDesk Settings")).accessibilityLabel(l10n("Settings"))
+            }
+            .padding(18)
+        }
+        .frame(width: 202).background(.ultraThinMaterial)
+    }
+
+    private func navigation(_ title: String, icon: String, page target: HomePage) -> some View {
+        let selected = page == target
+        return Button { page = target } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon).font(.system(size: 14)).frame(width: 20)
+                Text(title).fontWeight(selected ? .semibold : .medium)
+                Spacer()
+                if target == .connect, !hosts.hosts.isEmpty {
+                    Text("\(hosts.hosts.count)").font(DeskStyle.detail.weight(.medium)).monospacedDigit()
+                        .foregroundStyle(selected ? DeskStyle.accent : .secondary)
+                }
+                if target == .host, core.connected, let snapshot = access.snapshot, !snapshot.screenRecording {
+                    Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                        .accessibilityLabel(l10n("Screen sharing needs permission"))
+                }
+            }
+            .foregroundStyle(selected ? DeskStyle.accent : .primary)
+            .padding(.horizontal, 12).padding(.vertical, 11)
+            .background(selected ? DeskStyle.accent.opacity(0.10) : .clear, in: RoundedRectangle(cornerRadius: 9))
+            .contentShape(RoundedRectangle(cornerRadius: 9))
+        }
+        .buttonStyle(.plain).padding(.horizontal, 12).padding(.bottom, 4)
+        .disabled(waitingForSession || core.sessionID != nil)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private var connectionCard: some View {
+        DeskCard {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack(spacing: 10) {
+                    Image(systemName: "arrow.up.right").font(.system(size: 13, weight: .semibold)).foregroundStyle(DeskStyle.accent)
+                    Text(l10n("Quick connect")).font(DeskStyle.sectionTitle)
+                    Spacer()
+                    if let host = hosts.host(for: peerID), !host.name.isEmpty {
+                        Text(host.displayName).font(DeskStyle.detail).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                ViewThatFits(in: .horizontal) {
+                    HStack(alignment: .top, spacing: 14) {
+                        idField.frame(minWidth: 190)
+                        passwordField.frame(minWidth: 180)
+                    }
+                    VStack(alignment: .leading, spacing: 14) { idField; passwordField }
+                }
+                .textFieldStyle(.roundedBorder).controlSize(.large)
+                if waitingForSession {
+                    VStack(alignment: .leading, spacing: 9) {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text(core.sessionReady ? l10n("Waiting for the remote screen…") : l10n("Connecting to %@…", peerID))
+                                .lineLimit(1)
+                            Spacer()
+                            Button(l10n("Cancel")) { core.closeSession() }.keyboardShortcut(.cancelAction)
+                        }
+                        if core.sessionReady {
+                            Text(l10n("If no picture appears, check Screen Recording permission on the remote Mac under This Mac."))
+                                .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                } else {
+                    HStack(spacing: 14) {
+                        Toggle(l10n("Remember this Mac"), isOn: $rememberHost).toggleStyle(.checkbox)
+                            .help(l10n("Save this device’s ID after a successful connection. Passwords are handled by the core."))
+                        Spacer(minLength: 0)
+                        if core.sessionID != nil {
+                            Button(l10n("Cancel")) { core.closeSession() }.keyboardShortcut(.cancelAction)
+                        }
+                        Button(action: connect) {
+                            HStack(spacing: 8) {
+                                Text(l10n(core.passwordRequested ? "Try Again" : "Connect"))
+                                Image(systemName: "arrow.up.right").font(.system(size: 10, weight: .semibold))
+                            }.frame(minWidth: 90)
+                        }
+                        .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
+                        .disabled(!core.connected || SavedHosts.normalize(peerID).isEmpty || (core.passwordRequested && password.isEmpty))
+                    }
+                }
+                if let message = core.lastError, !message.isEmpty {
+                    HStack(alignment: .top, spacing: 8) {
+                        Image(systemName: "exclamationmark.circle")
+                        Text(l10n.message(message)).fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+                        Spacer(minLength: 0)
+                        if !core.connected { Button(l10n("Reconnect")) { core.connect() } }
+                    }
+                    .font(DeskStyle.detail).foregroundStyle(core.passwordRequested ? Color.secondary : Color.orange)
+                } else if !core.connected {
+                    HStack {
+                        Text(l10n(core.restartingCore ? "Restarting the host service…" : "Starting SwiftDesk…"))
+                            .font(DeskStyle.detail).foregroundStyle(.secondary)
+                        Spacer()
+                        Button(l10n("Reconnect")) { core.connect() }
+                    }
+                }
+                Divider()
+                connectionOptions
+            }
+        }
+    }
+
+    private var connectionOptions: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) {
+                    showsConnectionOptions.toggle()
+                }
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: showsConnectionOptions ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.secondary)
+                        .frame(width: 12)
+                        .accessibilityHidden(true)
+                    Text(l10n(forceRelay ? "Connection options · Relay only" : "Connection options"))
+                        .fontWeight(.medium)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(l10n(showsConnectionOptions ? "Expanded" : "Collapsed"))
+
+            if showsConnectionOptions {
+                Toggle(l10n("Always use a relay for this connection"), isOn: $forceRelay).toggleStyle(.checkbox)
+                Text(l10n("Use when a direct connection is blocked. This preference is remembered for saved Macs."))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .disabled(waitingForSession)
+    }
+
+    private var idField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(l10n("Device ID")).fontWeight(.medium)
+            TextField(l10n("Device ID"), text: $peerID, prompt: Text(l10n("Enter a remote ID")))
+                .font(DeskStyle.body.monospacedDigit()).focused($focusedField, equals: .peerID)
+                .disabled(waitingForSession || core.sessionID != nil)
+            Text(l10n("Shown under This Mac on the remote device.")).font(DeskStyle.detail).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var passwordField: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(l10n("Connection password")).fontWeight(.medium)
+            SecureField(l10n("Connection password"), text: $password, prompt: Text(l10n("Password, if needed")))
+                .focused($focusedField, equals: .password).disabled(waitingForSession)
+            Text(l10n(core.passwordRequested ? "Enter the current password from the remote Mac." : "Leave blank to try a saved password."))
+                .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    private var savedMacs: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 10) {
+                Text(l10n("Saved Macs")).font(DeskStyle.sectionTitle)
+                Text("\(hosts.hosts.count)").font(DeskStyle.detail).foregroundStyle(.secondary)
+                Spacer()
+                Button { editor = EditorRequest() } label: { Label(l10n("Add Mac"), systemImage: "plus") }
+                    .disabled(waitingForSession || core.sessionID != nil)
+            }
+            if !hosts.hosts.isEmpty {
+                HStack(spacing: 12) {
+                    HStack(spacing: 7) {
+                        Image(systemName: "magnifyingglass").foregroundStyle(.tertiary)
+                        TextField(l10n("Search by name or device ID"), text: $search).textFieldStyle(.plain)
+                        if !search.isEmpty {
+                            Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                                .buttonStyle(.plain).foregroundStyle(.tertiary).accessibilityLabel(l10n("Clear search"))
+                        }
+                    }
+                    .padding(9).background(.primary.opacity(0.035), in: RoundedRectangle(cornerRadius: 8))
+                    Picker(l10n("Saved Mac filter"), selection: $favoritesOnly) {
+                        Text(l10n("All")).tag(false)
+                        Text(l10n("Favorites")).tag(true)
+                    }.pickerStyle(.segmented).labelsHidden().fixedSize(horizontal: true, vertical: false)
+                }
+            }
+            if matchingHosts.isEmpty { emptyHosts } else {
+                DeskCard(padding: 0) {
+                    LazyVStack(spacing: 0) {
+                        ForEach(matchingHosts) { host in
+                            savedHostRow(host)
+                            if host.id != matchingHosts.last?.id { Divider().padding(.leading, 66) }
+                        }
+                    }
+                }
+                Text(l10n("Device IDs stay on this Mac. A saved device’s online status is checked when you connect."))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+
+    private var emptyHosts: some View {
+        VStack(spacing: 9) {
+            Image(systemName: hosts.hosts.isEmpty ? "desktopcomputer" : "magnifyingglass")
+                .font(.system(size: 28, weight: .ultraLight)).foregroundStyle(DeskStyle.accent.opacity(0.7)).padding(.bottom, 3)
+            Text(l10n(hosts.hosts.isEmpty ? "Your Macs will feel right at home." : "No matching Macs")).fontWeight(.medium)
+            Text(l10n(hosts.hosts.isEmpty ? "Add a Mac now, or remember one after your first connection."
+                 : favoritesOnly && search.isEmpty ? "Star a saved Mac to keep it close." : "Try a different name or device ID."))
+                .font(DeskStyle.detail).foregroundStyle(.secondary).multilineTextAlignment(.center)
+            if hosts.hosts.isEmpty {
+                Button(l10n("Add Your First Mac")) { editor = EditorRequest() }.padding(.top, 5)
+            } else {
+                Button(l10n("Show All Macs")) { search = ""; favoritesOnly = false }.buttonStyle(.link).padding(.top, 5)
+            }
+        }
+        .padding(.vertical, 28).frame(maxWidth: .infinity)
+        .background(.primary.opacity(0.018), in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(DeskStyle.border, style: StrokeStyle(lineWidth: 1, dash: [4, 4])))
+    }
+
+    private func savedHostRow(_ host: SavedHost) -> some View {
+        HStack(spacing: 13) {
+            Image(systemName: "desktopcomputer").font(.system(size: 20, weight: .light)).foregroundStyle(DeskStyle.accent)
+                .frame(width: 36, height: 40).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    Text(host.displayName).fontWeight(.medium).lineLimit(1)
+                    if host.favorite {
+                        Image(systemName: "star.fill").font(.system(size: 9)).foregroundStyle(.orange).accessibilityLabel(l10n("Favorite"))
+                    }
+                }
+                HStack(spacing: 6) { Text(host.id).monospacedDigit(); if host.forceRelay { Text(l10n("· Relay")) } }
+                    .font(DeskStyle.detail).foregroundStyle(.secondary)
+                Text(host.lastConnected.map {
+                    l10n("Last connected %@", $0.formatted(.relative(presentation: .named).locale(l10n.locale)))
+                } ?? l10n("Not connected yet"))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary).lineLimit(1)
+            }
+            Spacer(minLength: 4)
+            Button(l10n("Connect")) { peerID = host.id; password = ""; forceRelay = host.forceRelay; connect() }
+                .disabled(!core.connected || waitingForSession || core.sessionID != nil)
+                .accessibilityLabel(l10n("Connect to %@", host.displayName))
+            Menu {
+                Button(l10n("Use in Quick Connect")) { peerID = host.id; password = ""; forceRelay = host.forceRelay; focusedField = .password }
+                Button(l10n(host.favorite ? "Remove from Favorites" : "Add to Favorites")) { hosts.toggleFavorite(host) }
+                Button(l10n("Edit Mac…")) { editor = EditorRequest(host: host) }
+                Button(l10n("Copy Device ID")) { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(host.id, forType: .string) }
+                Divider()
+                Button(l10n("Remove…"), role: .destructive) { removingHost = host; confirmsRemoval = true }
+            } label: { Image(systemName: "ellipsis").frame(width: 16, height: 24) }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .disabled(waitingForSession || core.sessionID != nil).accessibilityLabel(l10n("Options for %@", host.displayName))
+        }
+        .padding(.horizontal, 17).padding(.vertical, 15)
+    }
+
+    private var hostReadiness: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: access.snapshot?.readyForControl == true && hostRunning ? "checkmark.shield" : "shield.lefthalf.filled")
+                    .font(.system(size: 23, weight: .light))
+                    .foregroundStyle(access.snapshot?.readyForControl == true && hostRunning ? Color.green : DeskStyle.accent).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 5) {
+                    Text(l10n(!hostRunning ? "Host service is unavailable" : access.snapshot?.summary ?? "Checking this Mac’s access…"))
+                        .fontWeight(.semibold)
+                    Text(l10n(!hostRunning ? "Reconnect the service to receive connections."
+                         : access.snapshot?.readyForControl == true ? "Screen and desktop control are available. Lock-screen keyboard access is optional."
+                         : access.snapshot?.screenRecording == true ? "Others can see your screen. Enable Accessibility & input to let them control it."
+                         : "Start with Screen Recording below. You can enable remote control separately."))
+                        .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+            }
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { capabilityBadges }
+                VStack(alignment: .leading, spacing: 6) { capabilityBadges }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var capabilityBadges: some View {
+        ForEach(HostPermission.allCases) { permission in
+            let allowed = core.connected && access.snapshot?.granted(permission) == true
+            let unknown = !core.connected || access.snapshot == nil
+            let title = permission == .screenRecording ? "Screen" : permission == .accessibility ? "Control" : "Lock screen"
+            let state = unknown ? "Unknown" : allowed ? "Allowed" : permission == .loginHelper ? "Optional · Off" : "Off"
+            StatusBadge(title: l10n("%@: %@", l10n(title), l10n(state)), color: allowed ? .green : .secondary,
+                        icon: allowed ? "checkmark.circle.fill" : "circle.fill")
+        }
+    }
+
+    private var hostIdentity: some View {
+        DeskCard {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text(l10n("Connect to this Mac")).font(DeskStyle.sectionTitle)
+                    Spacer()
+                    StatusBadge(title: l10n(hostRunning ? "Service running" : "Service offline"), color: hostRunning ? .green : .secondary)
+                }
+                HStack(alignment: .top, spacing: 18) {
+                    credential(l10n("Device ID"), value: core.status?.id ?? "", kind: .deviceID)
+                    Rectangle().fill(DeskStyle.border).frame(width: 1, height: 60)
+                    credential(l10n("Temporary password"), value: core.status?.temporaryPassword ?? "", kind: .password)
+                }
+                Text(l10n("Share these only with someone you trust. They’ll enter them in Connect on their Mac."))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                if core.status?.approveMode == "click" {
+                    Label(l10n("This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings."), systemImage: "exclamationmark.circle")
+                        .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func credential(_ title: String, value: String, kind: Credential) -> some View {
+        let isPassword = kind == .password
+        let hidden = isPassword && (!showsPassword || !core.connected)
+        let displayed = !core.connected || value.isEmpty ? "—" : hidden ? "••••••" : value
+        let copyTitle = l10n(copied == kind ? "Copied" : isPassword ? "Copy Temporary Password" : "Copy Device ID")
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text(title).foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+                if isPassword {
+                    let revealTitle = l10n(showsPassword ? "Hide password" : "Show password")
+                    Button { showsPassword.toggle() } label: { Image(systemName: showsPassword ? "eye.slash" : "eye") }
+                        .help(revealTitle).accessibilityLabel(revealTitle)
+                        .disabled(value.isEmpty || !core.connected)
+                }
+                Button {
+                    NSPasteboard.general.clearContents(); NSPasteboard.general.setString(value, forType: .string); copied = kind
+                } label: { Image(systemName: copied == kind ? "checkmark" : "doc.on.doc") }
+                .help(copyTitle).accessibilityLabel(copyTitle)
+                .disabled(value.isEmpty || !core.connected)
+            }.buttonStyle(.borderless)
+            Text(displayed).font(.system(size: 23, weight: .medium, design: .monospaced))
+                .textSelection(.enabled).lineLimit(1).minimumScaleFactor(0.6)
+                .accessibilityLabel(hidden && !value.isEmpty ? l10n("Hidden password") : displayed)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var unattendedAccess: some View {
+        HStack(alignment: .center, spacing: 12) {
+            Image(systemName: "key.horizontal").font(.system(size: 18)).foregroundStyle(.secondary)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(l10n("Unattended access")).fontWeight(.medium)
+                Text(l10n(core.status?.permanentPasswordSet == true ? "A permanent connection password is set." : "Set a permanent connection password for your own Macs."))
+                    .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            Spacer(minLength: 4)
+            Button(l10n(core.status?.permanentPasswordSet == true ? "Manage…" : "Set Password…")) { settingsTab = .security; openSettings() }
+                .disabled(!core.connected)
+        }
+    }
+}
+
+private struct SavedHostEditor: View {
+    let host: SavedHost?
+    @EnvironmentObject private var hosts: SavedHosts
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.l10n) private var l10n
+    @State private var name = ""
+    @State private var peerID = ""
+    @State private var relay = false
+    @State private var favorite = false
+    @FocusState private var focused: Bool
+    private var duplicate: Bool { host == nil && hosts.host(for: peerID) != nil }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 22) {
+            HStack(spacing: 12) {
+                Image(systemName: "desktopcomputer").font(.system(size: 26, weight: .light)).foregroundStyle(DeskStyle.accent)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(l10n(host == nil ? "Keep a Mac close." : "Edit saved Mac")).font(.title2.weight(.semibold))
+                    Text(l10n("A familiar name. One less ID to remember.")).foregroundStyle(.secondary)
+                }
+            }
+            VStack(alignment: .leading, spacing: 14) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l10n("Name")).fontWeight(.medium)
+                    TextField(l10n("e.g. Studio Mac mini"), text: $name).focused($focused)
+                }
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(l10n("Device ID")).fontWeight(.medium)
+                    TextField(l10n("ID shown on the remote Mac"), text: $peerID).disabled(host != nil).monospacedDigit()
+                    if duplicate {
+                        Text(l10n("This device ID is already saved. Edit the existing Mac from its options menu."))
+                            .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Toggle(l10n("Add to Favorites"), isOn: $favorite)
+                Toggle(l10n("Always use a relay"), isOn: $relay)
+            }
+            .textFieldStyle(.roundedBorder).controlSize(.large).toggleStyle(.checkbox)
+            Text(l10n("Only the name, device ID and connection preferences are saved here. Passwords are handled separately by the connection service."))
+                .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Divider()
+            HStack {
+                Button(l10n("Cancel")) { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer()
+                Button(l10n(host == nil ? "Add Mac" : "Save Changes")) {
+                    hosts.save(id: peerID, name: name, forceRelay: relay, favorite: favorite); dismiss()
+                }
+                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
+                .disabled(SavedHosts.normalize(peerID).isEmpty || duplicate)
+            }
+        }
+        .padding(28).frame(width: 410).font(DeskStyle.body).tint(DeskStyle.accent)
+        .onAppear {
+            name = host?.name ?? ""; peerID = host?.id ?? ""; relay = host?.forceRelay ?? false; favorite = host?.favorite ?? false; focused = true
+        }
+    }
+}
