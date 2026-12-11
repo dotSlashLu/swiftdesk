@@ -251,7 +251,7 @@ pub fn set_fps(params: &Value) -> Result<Value, String> {
         .get("fps")
         .and_then(|value| value.as_i64())
         .ok_or_else(|| "missing `fps`".to_owned())? as i32;
-    session.set_custom_fps(fps.clamp(1, 60));
+    session.set_custom_fps(fps.clamp(1, 120));
     Ok(json!({ "fps": fps }))
 }
 

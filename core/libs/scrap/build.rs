@@ -132,6 +132,17 @@ fn main() {
     } else if cfg!(target_os = "macos") {
         // Quartz is second because macOS is the (annoying) exception.
         println!("cargo:rustc-cfg=quartz");
+        println!("cargo:rerun-if-changed=src/quartz/vt_codec.mm");
+        cc::Build::new()
+            .cpp(true)
+            .flag("-std=c++17")
+            .file("src/quartz/vt_codec.mm")
+            .compile("scrap_vt_codec");
+        println!("cargo:rustc-link-lib=framework=VideoToolbox");
+        println!("cargo:rustc-link-lib=framework=CoreMedia");
+        println!("cargo:rustc-link-lib=framework=CoreVideo");
+        println!("cargo:rustc-link-lib=framework=CoreFoundation");
+        println!("cargo:rustc-link-lib=framework=IOSurface");
     } else if cfg!(unix) {
         // On UNIX we pray that X11 (with XCB) is available.
         println!("cargo:rustc-cfg=x11");

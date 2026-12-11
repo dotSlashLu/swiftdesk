@@ -1,7 +1,7 @@
 use super::session::get_session;
 use crate::common::input::{
     MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_WHEEL, MOUSE_TYPE_DOWN, MOUSE_TYPE_MASK,
-    MOUSE_TYPE_MOVE, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
+    MOUSE_TYPE_MOVE, MOUSE_TYPE_TRACKPAD, MOUSE_TYPE_UP, MOUSE_TYPE_WHEEL,
 };
 use base::message_proto::{ControlKey, KeyEvent, KeyboardMode};
 use hbb_common::{log, protobuf::EnumOrUnknown};
@@ -80,7 +80,12 @@ pub fn handle(params: &Value) -> Result<Value, String> {
             );
         }
         "mouse_wheel" => {
-            let mask = (MOUSE_TYPE_WHEEL & MOUSE_TYPE_MASK) | (MOUSE_BUTTON_WHEEL << 3);
+            let evt_type = if flag(event, "precise") {
+                MOUSE_TYPE_TRACKPAD
+            } else {
+                MOUSE_TYPE_WHEEL
+            };
+            let mask = (evt_type & MOUSE_TYPE_MASK) | (MOUSE_BUTTON_WHEEL << 3);
             session.send_mouse(
                 mask,
                 num(event, "dx") as i32,

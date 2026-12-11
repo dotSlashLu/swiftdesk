@@ -1,29 +1,37 @@
 import AppKit
 import SwiftUI
 
-/// Holds the newest decoded frame. Frames arrive tens of times per second, so
-/// only the sequence number is published: the view hierarchy is not rebuilt for
-/// every image, and the layer is updated in place.
-final class FrameSink: ObservableObject {
-    @Published private(set) var seq: UInt32 = 0
+/// Holds the newest decoded frame and delivers it directly to the Metal renderer.
+/// Avoids publishing every frame through SwiftUI state so 60–120 Hz video never
+/// triggers view-tree diffing or `updateNSView`.
+final class FrameSink {
+    private(set) var seq: UInt32 = 0
     private(set) var latest: VideoFrame?
+    var onDirectFrame: ((VideoFrame?) -> Void)?
 
     func push(_ frame: VideoFrame) {
         latest = frame
         seq = frame.seq
+        onDirectFrame?(frame)
     }
 
     func clear() {
         latest = nil
         seq = 0
+        onDirectFrame?(nil)
     }
 
-    func desktopOrigin(displays: [PeerDisplay], selectedDisplay: Int?) -> CGPoint? {
-        guard let frame = latest, displays.indices.contains(frame.display),
+    static func desktopOrigin(for frame: VideoFrame, displays: [PeerDisplay], selectedDisplay: Int?) -> CGPoint? {
+        guard displays.indices.contains(frame.display),
               selectedDisplay == nil || selectedDisplay == frame.display else { return nil }
         let display = displays[frame.display]
         guard frame.displayName.isEmpty || frame.displayName == display.name else { return nil }
         return CGPoint(x: display.x, y: display.y)
+    }
+
+    func desktopOrigin(displays: [PeerDisplay], selectedDisplay: Int?) -> CGPoint? {
+        guard let frame = latest else { return nil }
+        return Self.desktopOrigin(for: frame, displays: displays, selectedDisplay: selectedDisplay)
     }
 }
 
@@ -57,6 +65,8 @@ struct ContentView: View {
     @State private var viewportTask: Task<Void, Never>?
     @State private var requestedViewport: CGSize?
     @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.standard
+    /// 0 means Auto (match local display refresh rate, up to 120 Hz on ProMotion).
+    @AppStorage("targetFrameRate") private var targetFrameRate = 0
     @State private var selfTestStarted = false
     @State private var selectedDisplay: DisplaySelection = .adaptive
     @Environment(\.displayScale) private var displayScale
@@ -129,7 +139,7 @@ struct ContentView: View {
             }
             core.onConnected = {
                 resetViewportRequest()
-                core.setFPS(30)
+                core.setFPS(effectiveTargetFPS())
                 requestViewport()
             }
             if peerID.isEmpty { peerID = previousPeerID }
@@ -148,6 +158,9 @@ struct ContentView: View {
         }
         .onChange(of: adaptiveResolution) { _, _ in
             requestViewport()
+        }
+        .onChange(of: targetFrameRate) { _, _ in
+            if core.sessionReady { core.setFPS(effectiveTargetFPS()) }
         }
         .onChange(of: core.connected) { _, connected in
             if connected { access.refresh() } else { access.disconnected() }
@@ -262,6 +275,13 @@ struct ContentView: View {
                     Button(l10n("Fit to Window Again")) { retryViewport() }
                         .disabled(!core.sessionReady || core.remoteDisplayState?.screenLocked == true)
                 }
+                Picker(l10n("Frame rate"), selection: $targetFrameRate) {
+                    Text(l10n("Auto (%@ fps)", String(displayRefreshRate()))).tag(0)
+                    Text(l10n("%@ fps", "120")).tag(120)
+                    Text(l10n("%@ fps", "60")).tag(60)
+                    Text(l10n("%@ fps", "30")).tag(30)
+                }
+                .disabled(!core.sessionReady)
             }
 
             Divider()
@@ -421,6 +441,17 @@ struct ContentView: View {
     private func retryViewport() {
         resetViewportRequest()
         requestViewport()
+    }
+
+    private func displayRefreshRate() -> Int {
+        let hz = NSApp.keyWindow?.screen?.maximumFramesPerSecond
+            ?? NSScreen.main?.maximumFramesPerSecond
+            ?? 60
+        return max(30, min(120, hz))
+    }
+
+    private func effectiveTargetFPS() -> Int {
+        targetFrameRate > 0 ? max(1, min(120, targetFrameRate)) : displayRefreshRate()
     }
 
     /// Debounce window drags before asking the peer to change its virtual display's mode.

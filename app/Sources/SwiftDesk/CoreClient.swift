@@ -92,11 +92,24 @@ struct VideoFrame {
     var height: Int
     var stride: Int
     var seq: UInt32
-    /// Opaque BGRA pixels, including any padding at the end of each row.
+    /// Opaque BGRA pixels, including any padding at the end of each row (empty when `shm != nil`).
     var data: Data
+    /// Zero-copy shared-memory backing when negotiated with `swiftdesk-core`.
+    var shm: ShmFrameRef? = nil
+
+    var byteCount: Int {
+        stride * height
+    }
 
     func makeImage(shouldInterpolate: Bool = true) -> CGImage? {
-        guard let provider = CGDataProvider(data: data as CFData),
+        let backing: Data
+        if let shm {
+            guard let copied = shm.ring.copySlotData(slot: shm.slot, byteCount: byteCount) else { return nil }
+            backing = copied
+        } else {
+            backing = data
+        }
+        guard let provider = CGDataProvider(data: backing as CFData),
               let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         let bitmapInfo = CGBitmapInfo.byteOrder32Little.union(
             CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipFirst.rawValue)
@@ -156,6 +169,7 @@ final class CoreClient: ObservableObject {
     var onSessionClosed: (() -> Void)?
 
     private let socket = SocketClient()
+    private var shmRing: ShmVideoRing?
     private var nextRequestID = 1
     private var displayRequestID = 0
     private var pending: [Int: (Result<Any, Error>) -> Void] = [:]
@@ -178,10 +192,14 @@ final class CoreClient: ObservableObject {
         socket.onVideo = { [weak self] data in
             self?.handleVideo(data)
         }
+        socket.onShmVideo = { [weak self] data in
+            self?.handleShmVideo(data)
+        }
         socket.onClose = { [weak self] in
             guard let self else { return }
             self.connected = false
             self.status = nil
+            self.shmRing = nil
             self.clearSession()
             self.connectionState = "core disconnected"
             let callbacks = self.pending.values
@@ -446,6 +464,7 @@ final class CoreClient: ObservableObject {
                     self.applyStatus(value)
                     self.restartingCore = false
                     self.hostServiceError = nil
+                    self.enableShmVideo()
                 }
             }
             return true
@@ -602,15 +621,53 @@ final class CoreClient: ObservableObject {
         request("session.set_fps", ["session_id": id.uuidString, "fps": fps], completion: { _ in })
     }
 
+    private func enableShmVideo() {
+        guard connected, !isPreview else { return }
+        request("video.enable_shm", logRequest: false) { result in
+            guard case .success(let value) = result,
+                  let dict = value as? [String: Any],
+                  let path = dict["path"] as? String,
+                  let slots = dict["slots"] as? Int,
+                  let slotSize = dict["slot_size"] as? Int,
+                  let generation = dict["generation"] as? Int
+            else { return }
+            do {
+                self.shmRing = try ShmVideoRing(
+                    path: path,
+                    slots: slots,
+                    slotSize: slotSize,
+                    generation: UInt32(generation)
+                )
+                self.log("zero-copy shm video enabled (\(slots)x\(slotSize / (1024 * 1024)) MiB)")
+            } catch {
+                self.shmRing = nil
+                self.log("shm video unavailable, using socket fallback: \(error.localizedDescription)")
+            }
+        }
+    }
+
     @discardableResult
     func sendInput(_ event: [String: Any]) -> Bool {
         guard connected, let id = sessionID, remoteInputAllowed else { return false }
-        // Mouse movement can arrive many times per display update. A local
-        // response and a published log entry for each event compete with rendering.
-        socket.sendJSON([
+        let payload: [String: Any] = [
             "method": "session.input",
             "params": ["session_id": id.uuidString, "event": event],
-        ])
+        ]
+        // High-frequency pointer movement is coalesced when the socket write queue is busy,
+        // while preserving strict ordering around button/modifier transitions.
+        if (event["type"] as? String) == "mouse_move" {
+            let button = event["button"] as? String ?? ""
+            let down = (event["down"] as? Bool) == true ? "1" : "0"
+            let mods = [
+                (event["command"] as? Bool) == true ? "M" : "",
+                (event["ctrl"] as? Bool) == true ? "C" : "",
+                (event["alt"] as? Bool) == true ? "A" : "",
+                (event["shift"] as? Bool) == true ? "S" : "",
+            ].joined()
+            socket.sendMouseMoveJSON(payload, coalesceKey: "\(button):\(down):\(mods)")
+        } else {
+            socket.sendJSON(payload)
+        }
         return true
     }
 
@@ -886,6 +943,82 @@ final class CoreClient: ObservableObject {
             guard display == state.current,
                   displayName.isEmpty || displayName == selected.name else { return }
         }
+        onFrame?(frame)
+    }
+
+    private func handleShmVideo(_ data: Data) {
+        guard data.count >= 48, let ring = shmRing else { return }
+        let session = UUID(uuid: (
+            data[data.startIndex],
+            data[data.startIndex + 1],
+            data[data.startIndex + 2],
+            data[data.startIndex + 3],
+            data[data.startIndex + 4],
+            data[data.startIndex + 5],
+            data[data.startIndex + 6],
+            data[data.startIndex + 7],
+            data[data.startIndex + 8],
+            data[data.startIndex + 9],
+            data[data.startIndex + 10],
+            data[data.startIndex + 11],
+            data[data.startIndex + 12],
+            data[data.startIndex + 13],
+            data[data.startIndex + 14],
+            data[data.startIndex + 15]
+        ))
+        guard sessionID == session else { return }
+
+        let base = data.startIndex + 16
+        func u32(_ offset: Int) -> UInt32 {
+            UInt32(data[base + offset]) << 24
+                | UInt32(data[base + offset + 1]) << 16
+                | UInt32(data[base + offset + 2]) << 8
+                | UInt32(data[base + offset + 3])
+        }
+        let width = Int(u32(0))
+        let height = Int(u32(4))
+        let stride = Int(u32(8))
+        let seq = u32(12)
+        let display = Int(u32(16))
+        let slot = Int(u32(20))
+        let generation = u32(24)
+        let _ = u32(28) // pixel_format (0 = BGRA8)
+
+        guard generation == ring.generation,
+              width > 0, height > 0, stride >= width * 4,
+              slot >= 0, slot < ring.slots
+        else { return }
+        let (pixelCount, overflow) = stride.multipliedReportingOverflow(by: height)
+        guard !overflow, pixelCount <= ring.slotSize else { return }
+
+        let nameStart = base + 32
+        let displayName = nameStart < data.endIndex
+            ? String(decoding: data[nameStart..<data.endIndex], as: UTF8.self)
+            : ""
+
+        if let state = remoteDisplayState, displays.indices.contains(state.current) {
+            let selected = displays[state.current]
+            guard display == state.current,
+                  displayName.isEmpty || displayName == selected.name else { return }
+        }
+
+        let size = "\(width)x\(height) (shm)"
+        if lastVideoDiagnostic != size {
+            lastVideoDiagnostic = size
+            log("video frame received: \(size) stride \(stride)")
+        }
+
+        let frame = VideoFrame(
+            session: session,
+            display: display,
+            displayName: displayName,
+            width: width,
+            height: height,
+            stride: stride,
+            seq: seq,
+            data: Data(),
+            shm: ShmFrameRef(ring: ring, slot: slot, generation: generation)
+        )
         onFrame?(frame)
     }
 

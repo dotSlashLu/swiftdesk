@@ -364,3 +364,5 @@
 "Your Mac. Your permissions." = "自行管理這部 Mac 的權限。";
 "Your Macs will feel right at home." = "在這裡儲存你的 Mac。";
 "Your Macs, connected" = "連線至你的 Mac";
+"Auto (%@ fps)" = "自動（%@ 幀/秒）";
+"Frame rate" = "幀率";

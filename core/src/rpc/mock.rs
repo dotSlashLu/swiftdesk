@@ -6,7 +6,7 @@
 //! It streams a test pattern at the size last requested by `session.viewport`,
 //! so resizing the viewer visibly resizes the "remote" display.
 
-use super::{emit, send_frame, VideoFrameOut};
+use super::{emit, send_frame_bgra};
 use hbb_common::SessionID;
 use serde_json::json;
 use std::collections::HashMap;
@@ -50,11 +50,12 @@ pub fn start(session_id: SessionID) {
     std::thread::spawn(move || {
         let mut seq = 0u32;
         let mut tick = 0u32;
+        let mut data: Vec<u8> = Vec::new();
         loop {
             let size = SIZES.lock().unwrap().get(&session_id).copied();
             let Some((width, height)) = size else { break };
             let stride = width * 4;
-            let mut data = vec![0u8; (stride * height) as usize];
+            data.resize((stride * height) as usize, 0);
             // Vertical gradient background plus a drifting marker, so a frozen
             // image is obvious at a glance.
             let marker_x = (tick as u64 * 7) % width.max(1) as u64;
@@ -77,19 +78,19 @@ pub fn start(session_id: SessionID) {
                     data[i + 3] = 255;
                 }
             }
-            send_frame(VideoFrameOut {
-                session: *session_id.as_bytes(),
-                display: 0,
-                display_name: "mock".into(),
+            send_frame_bgra(
+                *session_id.as_bytes(),
+                0,
+                "mock",
                 width,
                 height,
                 stride,
                 seq,
-                data,
-            });
+                &data,
+            );
             seq = seq.wrapping_add(1);
             tick = tick.wrapping_add(1);
-            std::thread::sleep(Duration::from_millis(33));
+            std::thread::sleep(Duration::from_millis(16));
         }
     });
 }

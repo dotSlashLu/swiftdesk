@@ -177,6 +177,12 @@ extern "C" {
 
     pub fn CGDisplayStreamStop(displayStream: CGDisplayStreamRef) -> CGError;
 
+    pub fn CGDisplayStreamUpdateGetRects(
+        updateRef: CGDisplayStreamUpdateRef,
+        rectType: i32,
+        rectCount: *mut usize,
+    ) -> *const CGRect;
+
     pub fn CGMainDisplayID() -> u32;
     pub fn CGDisplayPixelsWide(display: u32) -> usize;
     pub fn CGDisplayPixelsHigh(display: u32) -> usize;
@@ -205,6 +211,7 @@ extern "C" {
     pub fn IOSurfaceUnlock(buffer: IOSurfaceRef, options: u32, seed: *mut u32) -> i32;
     pub fn IOSurfaceGetBaseAddressOfPlane(buffer: IOSurfaceRef, index: usize) -> *mut c_void;
     pub fn IOSurfaceGetBytesPerRowOfPlane(buffer: IOSurfaceRef, index: usize) -> usize;
+    pub fn IOSurfaceGetBytesPerRow(buffer: IOSurfaceRef) -> usize;
 
     // Dispatch
 

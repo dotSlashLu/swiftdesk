@@ -17,7 +17,36 @@ enum RemotePointerMapping {
     }
 }
 
-/// Draws the decoded remote frames and turns local input into core events.
+/// Accumulates sub-pixel macOS trackpad scroll deltas so gentle gestures never drop
+/// fractional movement when quantized to integer scroll pixels.
+struct ScrollAccumulator {
+    private var residualX: CGFloat = 0
+    private var residualY: CGFloat = 0
+
+    mutating func reset() {
+        residualX = 0
+        residualY = 0
+    }
+
+    mutating func consume(dx: CGFloat, dy: CGFloat, precise: Bool) -> (Int, Int)? {
+        if precise {
+            residualX += dx
+            residualY += dy
+            let outX = Int(residualX.rounded(.towardZero))
+            let outY = Int(residualY.rounded(.towardZero))
+            residualX -= CGFloat(outX)
+            residualY -= CGFloat(outY)
+            return (outX == 0 && outY == 0) ? nil : (outX, outY)
+        } else {
+            reset()
+            let outX = dx > 0 ? Int(ceil(dx)) : Int(floor(dx))
+            let outY = dy > 0 ? Int(ceil(dy)) : Int(floor(dy))
+            return (outX == 0 && outY == 0) ? nil : (outX, outY)
+        }
+    }
+}
+
+/// Draws the decoded remote frames via Metal GPU and turns local input into core events.
 final class RemoteViewNSView: NSView {
     var onInput: (([String: Any]) -> Bool)?
     var acceptsKeyboardInput = false {
@@ -28,25 +57,34 @@ final class RemoteViewNSView: NSView {
     }
     var remoteSize: CGSize = .zero
     var remoteOrigin: CGPoint?
-    var latestFrame: VideoFrame? {
-        didSet { needsDisplay = true }
-    }
+    var displays: [PeerDisplay] = []
+    var selectedDisplay: Int?
 
     private var trackingAreaRef: NSTrackingArea?
-    private let imageLayer = CALayer()
+    private let metalRenderer: MetalVideoRenderer?
+    private let fallbackImageLayer: CALayer?
     private var pressedButtons: [String: (Int, Int)] = [:]
+    private var scrollAccumulator = ScrollAccumulator()
     private var keyboard = RemoteKeyboard()
     private var keyboardTap: CFMachPort?
     private var keyboardObservers: [NSObjectProtocol] = []
 
     override init(frame frameRect: NSRect) {
+        self.metalRenderer = MetalVideoRenderer()
+        self.fallbackImageLayer = self.metalRenderer == nil ? CALayer() : nil
         super.init(frame: frameRect)
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
-        imageLayer.contentsGravity = .resizeAspect
-        imageLayer.frame = bounds
-        imageLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
-        layer?.addSublayer(imageLayer)
+        if let metalRenderer {
+            metalRenderer.metalLayer.frame = bounds
+            layer?.addSublayer(metalRenderer.metalLayer)
+            metalRenderer.updateDrawableSize(bounds: bounds, backingScale: 2.0)
+        } else if let fallbackImageLayer {
+            fallbackImageLayer.contentsGravity = .resizeAspect
+            fallbackImageLayer.frame = bounds
+            fallbackImageLayer.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
+            layer?.addSublayer(fallbackImageLayer)
+        }
     }
 
     required init?(coder: NSCoder) {
@@ -55,6 +93,33 @@ final class RemoteViewNSView: NSView {
 
     override var acceptsFirstResponder: Bool { true }
     override var isFlipped: Bool { false }
+
+    override func layout() {
+        super.layout()
+        if let metalRenderer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            metalRenderer.metalLayer.frame = bounds
+            CATransaction.commit()
+            metalRenderer.updateDrawableSize(
+                bounds: bounds,
+                backingScale: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+            )
+        } else if let fallbackImageLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fallbackImageLayer.frame = bounds
+            CATransaction.commit()
+        }
+    }
+
+    override func viewDidChangeBackingProperties() {
+        super.viewDidChangeBackingProperties()
+        metalRenderer?.updateDrawableSize(
+            bounds: bounds,
+            backingScale: window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        )
+    }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -162,10 +227,20 @@ final class RemoteViewNSView: NSView {
 
     override func scrollWheel(with event: NSEvent) {
         guard remotePoint(event) != nil else { return }
+        if event.phase == .began || event.phase == .mayBegin {
+            scrollAccumulator.reset()
+        }
+        let precise = event.hasPreciseScrollingDeltas
+        guard let (dx, dy) = scrollAccumulator.consume(
+            dx: event.scrollingDeltaX,
+            dy: event.scrollingDeltaY,
+            precise: precise
+        ) else { return }
         var payload = modifiers(event)
         payload["type"] = "mouse_wheel"
-        payload["dx"] = Int(event.scrollingDeltaX)
-        payload["dy"] = Int(event.scrollingDeltaY)
+        payload["dx"] = dx
+        payload["dy"] = dy
+        payload["precise"] = precise
         sendInput(payload)
     }
 
@@ -224,8 +299,6 @@ final class RemoteViewNSView: NSView {
                 view.captureKey(type, event) ? nil : Unmanaged.passUnretained(event)
             }
         }
-        // Try the earliest point in the event stream and fall back to the session tap
-        // on systems that do not offer the HID tap to a regular app.
         for location: CGEventTapLocation in [.cghidEventTap, .cgSessionEventTap] {
             guard let tap = CGEvent.tapCreate(
                 tap: location, place: .headInsertEventTap, options: .defaultTap,
@@ -262,7 +335,6 @@ final class RemoteViewNSView: NSView {
               !isHiddenOrHasHiddenAncestor, !RemoteKeyboard.isRemoteInjection(event),
               let keyEvent = NSEvent(cgEvent: event),
               keyboard.shouldCapture(keyEvent, pointerOverImage: isPointerOverImage(in: window)) else { return false }
-        // Send flagsChanged and key down/up through the same path to preserve ordering.
         return sendKey(keyEvent)
     }
 
@@ -283,6 +355,7 @@ final class RemoteViewNSView: NSView {
         super.viewDidMoveToWindow()
         stopKeyboardInput()
         guard let window else { return }
+        metalRenderer?.updateDrawableSize(bounds: bounds, backingScale: window.backingScaleFactor)
         let center = NotificationCenter.default
         keyboardObservers = [
             center.addObserver(forName: NSWindow.didBecomeKeyNotification, object: window, queue: .main) {
@@ -314,37 +387,47 @@ final class RemoteViewNSView: NSView {
     }
 
     func clearImage() {
-        CATransaction.begin()
-        CATransaction.setDisableActions(true)
-        imageLayer.contents = nil
-        CATransaction.commit()
+        remoteSize = .zero
+        if let metalRenderer {
+            metalRenderer.clear()
+        } else if let fallbackImageLayer {
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            fallbackImageLayer.contents = nil
+            CATransaction.commit()
+        }
     }
 
     func updateImage(_ frame: VideoFrame) {
-        guard let image = frame.makeImage() else { return }
+        remoteSize = CGSize(width: frame.width, height: frame.height)
+        remoteOrigin = FrameSink.desktopOrigin(for: frame, displays: displays, selectedDisplay: selectedDisplay)
+        if let metalRenderer {
+            metalRenderer.render(frame)
+            return
+        }
+        guard let fallbackImageLayer, let image = frame.makeImage() else { return }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        imageLayer.contents = image
+        fallbackImageLayer.contents = image
         CATransaction.commit()
     }
 }
 
-/// Observes frame updates independently of the window controls.
+/// Hosts the Metal-backed remote desktop view. Frame delivery is pushed directly
+/// from `FrameSink` into `RemoteViewNSView`, completely bypassing SwiftUI diffing
+/// and `updateNSView` on every frame for 60–120 Hz zero-overhead rendering.
 struct RemoteDesktopView: View {
-    @ObservedObject var frames: FrameSink
+    let frames: FrameSink
     let displays: [PeerDisplay]
     let selectedDisplay: Int?
     let acceptsKeyboardInput: Bool
     let onInput: ([String: Any]) -> Bool
 
     var body: some View {
-        let frame = frames.latest
         RemoteImageView(
-            frame: frame,
-            seq: frames.seq,
-            // The host converts display pixels to points when injecting input.
-            remoteSize: frame.map { CGSize(width: $0.width, height: $0.height) } ?? .zero,
-            remoteOrigin: frames.desktopOrigin(displays: displays, selectedDisplay: selectedDisplay),
+            frames: frames,
+            displays: displays,
+            selectedDisplay: selectedDisplay,
             acceptsKeyboardInput: acceptsKeyboardInput,
             onInput: onInput
         )
@@ -353,42 +436,70 @@ struct RemoteDesktopView: View {
 }
 
 struct RemoteImageView: NSViewRepresentable {
-    let frame: VideoFrame?
-    /// Published by the frame sink; makes SwiftUI re-run `updateNSView`.
-    let seq: UInt32
-    let remoteSize: CGSize
-    let remoteOrigin: CGPoint?
+    let frames: FrameSink
+    let displays: [PeerDisplay]
+    let selectedDisplay: Int?
     let acceptsKeyboardInput: Bool
     let onInput: ([String: Any]) -> Bool
 
     func makeNSView(context: Context) -> RemoteViewNSView {
         let view = RemoteViewNSView()
         view.onInput = onInput
+        view.displays = displays
+        view.selectedDisplay = selectedDisplay
+        view.acceptsKeyboardInput = acceptsKeyboardInput
+        context.coordinator.bind(frames: frames, to: view)
         return view
     }
 
     func updateNSView(_ view: RemoteViewNSView, context: Context) {
         view.onInput = onInput
-        view.remoteSize = remoteSize
-        view.remoteOrigin = remoteOrigin
+        view.displays = displays
+        view.selectedDisplay = selectedDisplay
         view.acceptsKeyboardInput = acceptsKeyboardInput
-        guard seq != context.coordinator.lastSeq else { return }
-        context.coordinator.lastSeq = seq
-        if let frame {
-            view.updateImage(frame)
+        if let latest = frames.latest {
+            view.remoteSize = CGSize(width: latest.width, height: latest.height)
+            view.remoteOrigin = FrameSink.desktopOrigin(
+                for: latest, displays: displays, selectedDisplay: selectedDisplay
+            )
         } else {
-            view.clearImage()
+            view.remoteOrigin = nil
         }
+        context.coordinator.bind(frames: frames, to: view)
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
     static func dismantleNSView(_ view: RemoteViewNSView, coordinator: Coordinator) {
+        coordinator.unbind()
         view.stopKeyboardInput()
         view.onInput = nil
     }
 
     final class Coordinator {
-        var lastSeq: UInt32 = .max
+        private weak var boundSink: FrameSink?
+
+        func bind(frames: FrameSink, to view: RemoteViewNSView) {
+            if boundSink !== frames {
+                boundSink?.onDirectFrame = nil
+                boundSink = frames
+                frames.onDirectFrame = { [weak view] frame in
+                    guard let view else { return }
+                    if let frame {
+                        view.updateImage(frame)
+                    } else {
+                        view.clearImage()
+                    }
+                }
+                if let latest = frames.latest {
+                    view.updateImage(latest)
+                }
+            }
+        }
+
+        func unbind() {
+            boundSink?.onDirectFrame = nil
+            boundSink = nil
+        }
     }
 }

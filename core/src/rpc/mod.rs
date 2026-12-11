@@ -53,12 +53,22 @@ mod input;
 mod mock;
 mod permissions;
 mod session;
+pub mod shm;
 
 pub use handler::RpcHandler;
 pub use session::{get_cur_session, CUR_SESSION};
 
 const SOCKET_NAME: &str = "core.sock";
 const MAX_CONTROL_FRAME: usize = 64 * 1024 * 1024;
+
+pub enum VideoPayload {
+    Inline(Vec<u8>),
+    Shm {
+        slot: u32,
+        generation: u32,
+        pixel_format: u32,
+    },
+}
 
 pub struct VideoFrameOut {
     pub session: [u8; 16],
@@ -68,7 +78,7 @@ pub struct VideoFrameOut {
     pub height: u32,
     pub stride: u32,
     pub seq: u32,
-    pub data: Vec<u8>,
+    pub payload: VideoPayload,
 }
 
 #[derive(Default)]
@@ -109,6 +119,7 @@ impl PendingVideoFrames {
 struct UiOutput {
     control: mpsc::UnboundedSender<String>,
     frames: Arc<PendingVideoFrames>,
+    shm: Arc<Mutex<Option<Arc<shm::ShmVideoRing>>>>,
 }
 
 static OUT: Mutex<Option<UiOutput>> = Mutex::new(None);
@@ -162,6 +173,71 @@ pub fn send_frame(frame: VideoFrameOut) {
     frames.push(frame);
 }
 
+/// Sends a BGRA frame using the negotiated zero-copy shared-memory ring buffer
+/// when available, falling back seamlessly to inline socket frames (`kind == 1`)
+/// for clients that did not opt in to SHM.
+pub fn send_frame_bgra(
+    session: [u8; 16],
+    display: u32,
+    display_name: &str,
+    width: u32,
+    height: u32,
+    stride: u32,
+    seq: u32,
+    bgra: &[u8],
+) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    static NO_UI_LOGGED: AtomicBool = AtomicBool::new(false);
+
+    let target = {
+        let guard = OUT.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|out| (out.frames.clone(), out.shm.lock().unwrap().clone()))
+    };
+    let Some((frames, shm)) = target else {
+        if !NO_UI_LOGGED.swap(true, Ordering::Relaxed) {
+            log::warn!("dropping video frame: no UI socket connected");
+        }
+        return;
+    };
+
+    if let Some(ring) = shm {
+        if let Some((slot, aligned_stride)) = ring.write_bgra(bgra, width, height, stride) {
+            frames.push(VideoFrameOut {
+                session,
+                display,
+                display_name: display_name.to_owned(),
+                width,
+                height,
+                stride: aligned_stride,
+                seq,
+                payload: VideoPayload::Shm {
+                    slot,
+                    generation: ring.generation(),
+                    pixel_format: 0,
+                },
+            });
+            return;
+        }
+    }
+
+    let expected = (stride as usize).saturating_mul(height as usize);
+    if bgra.len() < expected {
+        return;
+    }
+    frames.push(VideoFrameOut {
+        session,
+        display,
+        display_name: display_name.to_owned(),
+        width,
+        height,
+        stride,
+        seq,
+        payload: VideoPayload::Inline(bgra[..expected].to_vec()),
+    });
+}
+
 static LISTENER: Mutex<Option<std::os::unix::net::UnixListener>> = Mutex::new(None);
 static SHUTDOWN: Notify = Notify::const_new();
 
@@ -170,6 +246,7 @@ static SHUTDOWN: Notify = Notify::const_new();
 pub fn acquire_listener() -> ResultType<bool> {
     let dir = dirs_path();
     std::fs::create_dir_all(&dir)?;
+    shm::cleanup_stale_files(&dir);
     let path = dir.join(SOCKET_NAME);
     if path.exists() {
         if std::os::unix::net::UnixStream::connect(&path).is_ok() {
@@ -271,9 +348,11 @@ async fn handle_client(stream: UnixStream) -> ResultType<()> {
     let (mut reader, mut writer) = stream.into_split();
     let (control, mut control_rx) = mpsc::unbounded_channel();
     let frames = Arc::new(PendingVideoFrames::default());
+    let shm = Arc::new(Mutex::new(None));
     *OUT.lock().unwrap() = Some(UiOutput {
         control,
         frames: Arc::clone(&frames),
+        shm: Arc::clone(&shm),
     });
 
     let writer_task = tokio::spawn(async move {
@@ -334,17 +413,52 @@ async fn write_video_frame(
     writer: &mut (impl AsyncWrite + Unpin),
     frame: &VideoFrameOut,
 ) -> std::io::Result<()> {
-    let length = (36 + frame.data.len() + frame.display_name.len()) as u32;
-    let mut header = Vec::with_capacity(5 + 36);
-    header.extend_from_slice(&length.to_be_bytes());
-    header.push(1);
-    header.extend_from_slice(&frame.session);
-    for field in [frame.width, frame.height, frame.stride, frame.seq, frame.display] {
-        header.extend_from_slice(&field.to_be_bytes());
+    match &frame.payload {
+        VideoPayload::Inline(data) => {
+            let length = (36 + data.len() + frame.display_name.len()) as u32;
+            let mut header = [0u8; 5 + 36];
+            header[0..4].copy_from_slice(&length.to_be_bytes());
+            header[4] = 1;
+            header[5..21].copy_from_slice(&frame.session);
+            header[21..25].copy_from_slice(&frame.width.to_be_bytes());
+            header[25..29].copy_from_slice(&frame.height.to_be_bytes());
+            header[29..33].copy_from_slice(&frame.stride.to_be_bytes());
+            header[33..37].copy_from_slice(&frame.seq.to_be_bytes());
+            header[37..41].copy_from_slice(&frame.display.to_be_bytes());
+            writer.write_all(&header).await?;
+            writer.write_all(data).await?;
+            if !frame.display_name.is_empty() {
+                writer.write_all(frame.display_name.as_bytes()).await?;
+            }
+            Ok(())
+        }
+        VideoPayload::Shm {
+            slot,
+            generation,
+            pixel_format,
+        } => {
+            let name_bytes = frame.display_name.as_bytes();
+            let length = (48 + name_bytes.len()) as u32;
+            let mut buf = Vec::with_capacity(5 + 48 + name_bytes.len());
+            buf.extend_from_slice(&length.to_be_bytes());
+            buf.push(2);
+            buf.extend_from_slice(&frame.session);
+            for field in [
+                frame.width,
+                frame.height,
+                frame.stride,
+                frame.seq,
+                frame.display,
+                *slot,
+                *generation,
+                *pixel_format,
+            ] {
+                buf.extend_from_slice(&field.to_be_bytes());
+            }
+            buf.extend_from_slice(name_bytes);
+            writer.write_all(&buf).await
+        }
     }
-    writer.write_all(&header).await?;
-    writer.write_all(&frame.data).await?;
-    writer.write_all(frame.display_name.as_bytes()).await
 }
 
 fn encode_frame(kind: u8, payload: &[u8]) -> Vec<u8> {
@@ -362,6 +476,7 @@ async fn dispatch(msg: Value) {
 
     let result = match method {
         "hello" | "status" => Ok(status()),
+        "video.enable_shm" => enable_shm_video(),
         "core.shutdown" => {
             // Give the response a chance to flush before closing the control listener.
             tokio::spawn(async {
@@ -518,6 +633,28 @@ async fn set_network_settings(params: &Value) -> Result<Value, String> {
     Ok(json!({ "ok": true }))
 }
 
+fn enable_shm_video() -> Result<Value, String> {
+    let shm_slot = {
+        let guard = OUT.lock().unwrap();
+        guard
+            .as_ref()
+            .map(|out| Arc::clone(&out.shm))
+            .ok_or_else(|| "no UI client connected".to_owned())?
+    };
+    let ring = shm::ShmVideoRing::create(&dirs_path())
+        .or_else(|_| shm::ShmVideoRing::create(&std::env::temp_dir().join("SwiftDesk")))
+        .map_err(|err| format!("failed to create shared-memory video ring: {err}"))?;
+    let ring = Arc::new(ring);
+    let info = json!({
+        "path": ring.path().to_string_lossy(),
+        "slots": ring.num_slots(),
+        "slot_size": ring.slot_size(),
+        "generation": ring.generation(),
+    });
+    *shm_slot.lock().unwrap() = Some(ring);
+    Ok(info)
+}
+
 fn status() -> Value {
     let (virtual_display, physical_displays_disabled) = crate::platform::macos::adaptive_display::status();
     let temporary_password = hbb_common::password_security::temporary_enabled()
@@ -565,7 +702,7 @@ mod viewport_tests {
             height: 1,
             stride: 4,
             seq,
-            data: vec![0; 4],
+            payload: VideoPayload::Inline(vec![0; 4]),
         };
         frames.push(frame(0u32, 1));
         frames.push(frame(1, 2));
@@ -697,6 +834,61 @@ mod viewport_tests {
                     response["error"]["message"],
                     "Enter a TCP port between 1 and 65535."
                 );
+            }
+        })
+        .await
+        .unwrap();
+        drop(client);
+        task.await.unwrap().unwrap();
+        *OUT.lock().unwrap() = None;
+    }
+
+    #[tokio::test]
+    async fn shm_video_delivers_compact_notifications_and_aligned_pixels() {
+        let _guard = UI_TEST.lock().await;
+        let (mut client, server) = UnixStream::pair().unwrap();
+        let task = tokio::spawn(handle_client(server));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let enable = json!({ "id": 1, "method": "video.enable_shm" });
+            client
+                .write_all(&encode_frame(0, enable.to_string().as_bytes()))
+                .await
+                .unwrap();
+            let resp = next_response(&mut client, 1).await;
+            let shm_path = resp["result"]["path"].as_str().unwrap().to_owned();
+            let slot_size = resp["result"]["slot_size"].as_u64().unwrap() as usize;
+            let generation = resp["result"]["generation"].as_u64().unwrap() as u32;
+
+            let start = json!({ "id": 2, "method": "session.start", "params": { "peer_id": "mock" } });
+            client
+                .write_all(&encode_frame(0, start.to_string().as_bytes()))
+                .await
+                .unwrap();
+            let _ = next_response(&mut client, 2).await;
+
+            loop {
+                let (kind, payload) = next_message(&mut client).await;
+                if kind == 2 {
+                    assert!(payload.len() >= 48);
+                    let width = u32::from_be_bytes(payload[16..20].try_into().unwrap());
+                    let height = u32::from_be_bytes(payload[20..24].try_into().unwrap());
+                    let stride = u32::from_be_bytes(payload[24..28].try_into().unwrap());
+                    let slot = u32::from_be_bytes(payload[36..40].try_into().unwrap()) as usize;
+                    let frame_gen = u32::from_be_bytes(payload[40..44].try_into().unwrap());
+                    assert_eq!(width, 1280);
+                    assert_eq!(height, 800);
+                    assert_eq!(stride % 256, 0);
+                    assert_eq!(frame_gen, generation);
+                    assert!(payload.ends_with(b"mock"));
+                    // Read top-left pixel directly from the mapped SHM file.
+                    let mut file = std::fs::File::open(&shm_path).unwrap();
+                    use std::io::{Read, Seek, SeekFrom};
+                    file.seek(SeekFrom::Start((slot * slot_size) as u64)).unwrap();
+                    let mut px = [0u8; 4];
+                    file.read_exact(&mut px).unwrap();
+                    assert_eq!(px, [96, 0, 0, 255]);
+                    break;
+                }
             }
         })
         .await

@@ -44,6 +44,8 @@ pub mod convert;
 pub mod hwcodec;
 #[cfg(feature = "mediacodec")]
 pub mod mediacodec;
+#[cfg(target_os = "macos")]
+pub mod videotoolbox;
 pub mod vpxcodec;
 #[cfg(feature = "vram")]
 pub mod vram;
@@ -204,11 +206,31 @@ impl Frame<'_> {
             Frame::Texture(texture) => Ok(EncodeInput::Texture(*texture)),
         }
     }
+
+    #[cfg(target_os = "macos")]
+    pub fn to_encoder_input<'a>(
+        &'a self,
+        accepts_iosurface: bool,
+        yuvfmt: EncodeYuvFormat,
+        yuv: &'a mut Vec<u8>,
+        mid_data: &mut Vec<u8>,
+    ) -> ResultType<EncodeInput<'a>> {
+        if accepts_iosurface {
+            if let Frame::PixelBuffer(pixelbuffer) = self {
+                if let Some(surface) = pixelbuffer.iosurface() {
+                    return Ok(EncodeInput::IOSurface(surface));
+                }
+            }
+        }
+        self.to(yuvfmt, yuv, mid_data)
+    }
 }
 
 pub enum EncodeInput<'a> {
     YUV(&'a [u8]),
     Texture((*mut c_void, usize)),
+    #[cfg(target_os = "macos")]
+    IOSurface(*mut c_void),
     #[cfg(all(windows, feature = "vram"))]
     Repeat,
 }

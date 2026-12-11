@@ -33,10 +33,6 @@ use crate::{
 use hbb_common::{
     anyhow::anyhow,
     config,
-    tokio::sync::{
-        mpsc::{unbounded_channel, UnboundedReceiver, UnboundedSender},
-        Mutex as TokioMutex,
-    },
 };
 #[cfg(feature = "hwcodec")]
 use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
@@ -44,6 +40,8 @@ use scrap::hwcodec::{HwRamEncoder, HwRamEncoderConfig};
 use scrap::vram::{VRamEncoder, VRamEncoderConfig};
 #[cfg(not(windows))]
 use scrap::Capturer;
+#[cfg(target_os = "macos")]
+use scrap::videotoolbox::{self, VtEncoderConfig};
 use scrap::{
     aom::AomEncoderConfig,
     codec::{Encoder, EncoderCfg},
@@ -120,8 +118,8 @@ impl DxgiRecoveryState {
     }
 }
 
-type FrameFetchedNotifierSender = UnboundedSender<(i32, Option<Instant>)>;
-type FrameFetchedNotifierReceiver = Arc<TokioMutex<UnboundedReceiver<(i32, Option<Instant>)>>>;
+type FrameFetchedNotifierSender = std::sync::mpsc::Sender<(i32, Option<Instant>)>;
+type FrameFetchedNotifierReceiver = Arc<Mutex<std::sync::mpsc::Receiver<(i32, Option<Instant>)>>>;
 
 lazy_static::lazy_static! {
     static ref FRAME_FETCHED_NOTIFIERS: Mutex<HashMap<usize, (FrameFetchedNotifierSender, FrameFetchedNotifierReceiver)>> = Mutex::new(HashMap::default());
@@ -204,13 +202,12 @@ impl VideoFrameController {
         }
     }
 
-    #[tokio::main(flavor = "current_thread")]
-    async fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
+    fn try_wait_next(&mut self, fetched_conn_ids: &mut HashSet<i32>, timeout_millis: u64) {
         if self.send_conn_ids.is_empty() {
             return;
         }
 
-        let timeout_dur = Duration::from_millis(timeout_millis as u64);
+        let timeout_dur = Duration::from_millis(timeout_millis);
         let receiver = {
             match FRAME_FETCHED_NOTIFIERS
                 .lock()
@@ -223,29 +220,23 @@ impl VideoFrameController {
                 }
             }
         };
-        let mut receiver_guard = receiver.lock().await;
-        match tokio::time::timeout(timeout_dur, receiver_guard.recv()).await {
+        let receiver_guard = receiver.lock().unwrap();
+        match receiver_guard.recv_timeout(timeout_dur) {
             Err(_) => {
-                // break if timeout
-                // log::error!("blocking wait frame receiving timeout {}", timeout_millis);
+                // break if timeout or disconnected
             }
-            Ok(Some((id, instant))) => {
+            Ok((id, instant)) => {
                 if let Some(tm) = instant {
                     log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
                 }
                 fetched_conn_ids.insert(id);
-            }
-            Ok(None) => {
-                // this branch would never be reached
             }
         }
-        while !receiver_guard.is_empty() {
-            if let Some((id, instant)) = receiver_guard.recv().await {
-                if let Some(tm) = instant {
-                    log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
-                }
-                fetched_conn_ids.insert(id);
+        while let Ok((id, instant)) = receiver_guard.try_recv() {
+            if let Some(tm) = instant {
+                log::trace!("Channel recv latency: {}", tm.elapsed().as_secs_f32());
             }
+            fetched_conn_ids.insert(id);
         }
     }
 }
@@ -306,8 +297,8 @@ pub fn new(source: VideoSource, idx: usize) -> GenericService {
         .unwrap()
         .entry(idx)
         .or_insert_with(|| {
-            let (tx, rx) = unbounded_channel();
-            (tx, Arc::new(TokioMutex::new(rx)))
+            let (tx, rx) = std::sync::mpsc::channel();
+            (tx, Arc::new(Mutex::new(rx)))
         });
     let vs = VideoService {
         sp: GenericService::new(get_service_name(source, idx), true),
@@ -885,6 +876,14 @@ fn run(vs: VideoService) -> ResultType<()> {
                         }
                     }
 
+                    #[cfg(target_os = "macos")]
+                    let frame = frame.to_encoder_input(
+                        encoder.accepts_iosurface(),
+                        encoder.yuvfmt(),
+                        &mut yuv,
+                        &mut mid_data,
+                    )?;
+                    #[cfg(not(target_os = "macos"))]
                     let frame = frame.to(encoder.yuvfmt(), &mut yuv, &mut mid_data)?;
                     static_refresh.on_frame(&frame);
                     let result = handle_one_frame(
@@ -1151,6 +1150,16 @@ fn get_encoder_config(
                 return EncoderCfg::HWRAM(HwRamEncoderConfig {
                     name: hw.name,
                     mc_name: hw.mc_name,
+                    width: c.width,
+                    height: c.height,
+                    quality,
+                    keyframe_interval,
+                });
+            }
+            #[cfg(target_os = "macos")]
+            if videotoolbox::is_available(negotiated_codec) {
+                return EncoderCfg::VideoToolbox(VtEncoderConfig {
+                    codec: negotiated_codec,
                     width: c.width,
                     height: c.height,
                     quality,
@@ -1617,5 +1626,83 @@ mod tests {
         assert!(refresh_allowed(false, false, true));
         // Nothing fed yet: no warm-up to lose, and a refresh can restart a stalled capturer.
         assert!(refresh_allowed(true, false, false));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn native_videotoolbox_hevc_and_h264_roundtrip_benchmark() {
+        use scrap::{
+            codec::{Decoder, Encoder, EncoderCfg},
+            videotoolbox::{is_available, VtEncoderConfig},
+            CodecFormat, EncodeInput, ImageFormat, ImageRgb, ImageTexture,
+        };
+        use std::time::{Duration, Instant};
+
+        for codec in [CodecFormat::H265, CodecFormat::H264] {
+            if !is_available(codec) {
+                eprintln!(
+                    "SKIP VideoToolbox {:?} benchmark: hardware VideoToolbox XPC unavailable in current sandbox",
+                    codec
+                );
+                continue;
+            }
+            let width = 1920usize;
+            let height = 1080usize;
+            let mut enc = Encoder::new(
+                EncoderCfg::VideoToolbox(VtEncoderConfig {
+                    codec,
+                    width,
+                    height,
+                    quality: 1.0,
+                    keyframe_interval: Some(120),
+                }),
+                false,
+            )
+            .expect("create VT encoder");
+            let mut dec = Decoder::new(codec, None);
+            assert!(dec.valid(), "VT decoder must be valid");
+            let yuvfmt = enc.yuvfmt();
+            let stride = yuvfmt.stride[0];
+            let uv_offset = yuvfmt.u;
+            let uv_h = (height + 1) / 2;
+            let mut nv12 = vec![128u8; uv_offset + stride * uv_h];
+            let mut rgb = ImageRgb::new(ImageFormat::ARGB, 256);
+            let mut tex = ImageTexture::default();
+            let mut pb = true;
+            let mut chroma = None;
+
+            let frames = 30u32;
+            let mut enc_total = Duration::ZERO;
+            let mut dec_total = Duration::ZERO;
+            for i in 0..frames {
+                // Mutate a band of pixels each frame to simulate motion.
+                let y0 = ((i as usize) * 20) % (height - 64);
+                for y in y0..(y0 + 64) {
+                    let row = &mut nv12[y * stride..y * stride + width];
+                    row.fill(((i * 9 + 32) % 200) as u8);
+                }
+                let t0 = Instant::now();
+                let vf = enc
+                    .encode_to_message(EncodeInput::YUV(&nv12), i as i64 * 16)
+                    .expect("encode frame");
+                enc_total += t0.elapsed();
+
+                let t1 = Instant::now();
+                let ok = dec
+                    .handle_video_frame(vf.union.as_ref().unwrap(), &mut rgb, &mut tex, &mut pb, &mut chroma)
+                    .expect("decode frame");
+                dec_total += t1.elapsed();
+                assert!(ok, "frame {i} should decode synchronously");
+                assert_eq!((rgb.w, rgb.h), (width, height));
+            }
+            eprintln!(
+                "BENCH VideoToolbox {:?} 1080p x{}: encode avg={:.2}ms, decode avg={:.2}ms, combined={:.2}ms",
+                codec,
+                frames,
+                enc_total.as_secs_f64() * 1000.0 / frames as f64,
+                dec_total.as_secs_f64() * 1000.0 / frames as f64,
+                (enc_total + dec_total).as_secs_f64() * 1000.0 / frames as f64,
+            );
+        }
     }
 }

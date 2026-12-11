@@ -11,6 +11,8 @@ use crate::hwcodec::*;
 use crate::mediacodec::{MediaCodecDecoder, H264_DECODER_SUPPORT, H265_DECODER_SUPPORT};
 #[cfg(feature = "vram")]
 use crate::vram::*;
+#[cfg(target_os = "macos")]
+use crate::videotoolbox::{self, VtDecoder, VtEncoder, VtEncoderConfig};
 use crate::{
     aom::{self, AomDecoder, AomEncoder, AomEncoderConfig},
     common::GoogleImage,
@@ -55,6 +57,8 @@ pub enum EncoderCfg {
     HWRAM(HwRamEncoderConfig),
     #[cfg(feature = "vram")]
     VRAM(VRamEncoderConfig),
+    #[cfg(target_os = "macos")]
+    VideoToolbox(VtEncoderConfig),
 }
 
 pub trait EncoderApi {
@@ -65,6 +69,11 @@ pub trait EncoderApi {
     fn encode_to_message(&mut self, frame: EncodeInput, ms: i64) -> ResultType<VideoFrame>;
 
     fn yuvfmt(&self) -> EncodeYuvFormat;
+
+    #[cfg(target_os = "macos")]
+    fn accepts_iosurface(&self) -> bool {
+        false
+    }
 
     #[cfg(feature = "vram")]
     fn input_texture(&self) -> bool;
@@ -116,6 +125,10 @@ pub struct Decoder {
     h264_media_codec: MediaCodecDecoder,
     #[cfg(feature = "mediacodec")]
     h265_media_codec: MediaCodecDecoder,
+    #[cfg(target_os = "macos")]
+    h264_vt: Option<VtDecoder>,
+    #[cfg(target_os = "macos")]
+    h265_vt: Option<VtDecoder>,
     format: CodecFormat,
     valid: bool,
     #[cfg(feature = "hwcodec")]
@@ -161,6 +174,17 @@ impl Encoder {
                 Err(e) => {
                     log::error!("new vram encoder failed: {e:?}, clear config");
                     HwCodecConfig::clear(true, true);
+                    *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
+                    Err(e)
+                }
+            },
+            #[cfg(target_os = "macos")]
+            EncoderCfg::VideoToolbox(_) => match VtEncoder::new(config, i444) {
+                Ok(vt) => Ok(Encoder {
+                    codec: Box::new(vt),
+                }),
+                Err(e) => {
+                    log::error!("new VideoToolbox encoder failed: {e:?}");
                     *ENCODE_CODEC_FORMAT.lock().unwrap() = CodecFormat::VP9;
                     Err(e)
                 }
@@ -228,6 +252,15 @@ impl Encoder {
             if _all_support_h265_decoding {
                 h265hw_encoding =
                     HwRamEncoder::try_get(CodecFormat::H265).map_or(None, |c| Some(c.name));
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if _all_support_h264_decoding && h264hw_encoding.is_none() && videotoolbox::is_available(CodecFormat::H264) {
+                h264hw_encoding = Some("videotoolbox_h264".to_owned());
+            }
+            if _all_support_h265_decoding && h265hw_encoding.is_none() && videotoolbox::is_available(CodecFormat::H265) {
+                h265hw_encoding = Some("videotoolbox_h265".to_owned());
             }
         }
         let h264_useable =
@@ -351,6 +384,11 @@ impl Encoder {
             encoding.h264 |= VRamEncoder::available(CodecFormat::H264).len() > 0;
             encoding.h265 |= VRamEncoder::available(CodecFormat::H265).len() > 0;
         }
+        #[cfg(target_os = "macos")]
+        {
+            encoding.h264 |= videotoolbox::is_available(CodecFormat::H264);
+            encoding.h265 |= videotoolbox::is_available(CodecFormat::H265);
+        }
         encoding
     }
 
@@ -392,6 +430,8 @@ impl Encoder {
                     return;
                 }
             },
+            #[cfg(target_os = "macos")]
+            EncoderCfg::VideoToolbox(vt) => vt.codec,
         };
         let current = ENCODE_CODEC_FORMAT.lock().unwrap().clone();
         if current != format {
@@ -415,6 +455,8 @@ impl Encoder {
             EncoderCfg::HWRAM(_) => false,
             #[cfg(feature = "vram")]
             EncoderCfg::VRAM(_) => false,
+            #[cfg(target_os = "macos")]
+            EncoderCfg::VideoToolbox(_) => false,
         };
         prefer_i444 && i444_useable && !decodings.is_empty()
     }
@@ -487,6 +529,15 @@ impl Decoder {
                     0
                 };
         }
+        #[cfg(target_os = "macos")]
+        {
+            if videotoolbox::is_available(CodecFormat::H264) {
+                decoding.ability_h264 |= 1;
+            }
+            if videotoolbox::is_available(CodecFormat::H265) {
+                decoding.ability_h265 |= 1;
+            }
+        }
         for unsupported in mark_unsupported {
             match unsupported {
                 CodecFormat::VP8 => decoding.ability_vp8 = 0,
@@ -509,6 +560,8 @@ impl Decoder {
         let (mut h264_vram, mut h265_vram) = (None, None);
         #[cfg(feature = "mediacodec")]
         let (mut h264_media_codec, mut h265_media_codec) = (None, None);
+        #[cfg(target_os = "macos")]
+        let (mut h264_vt, mut h265_vt) = (None, None);
         let mut valid = false;
 
         match format {
@@ -562,6 +615,14 @@ impl Decoder {
                     }
                     valid = h264_media_codec.is_some();
                 }
+                #[cfg(target_os = "macos")]
+                if !valid && videotoolbox::is_available(CodecFormat::H264) {
+                    match VtDecoder::new(CodecFormat::H264) {
+                        Ok(v) => h264_vt = Some(v),
+                        Err(e) => log::error!("create H264 VideoToolbox decoder failed: {}", e),
+                    }
+                    valid = h264_vt.is_some();
+                }
             }
             CodecFormat::H265 => {
                 #[cfg(feature = "vram")]
@@ -587,6 +648,14 @@ impl Decoder {
                         log::error!("create H265 media codec decoder failed");
                     }
                     valid = h265_media_codec.is_some();
+                }
+                #[cfg(target_os = "macos")]
+                if !valid && videotoolbox::is_available(CodecFormat::H265) {
+                    match VtDecoder::new(CodecFormat::H265) {
+                        Ok(v) => h265_vt = Some(v),
+                        Err(e) => log::error!("create H265 VideoToolbox decoder failed: {}", e),
+                    }
+                    valid = h265_vt.is_some();
                 }
             }
             CodecFormat::Unknown => {
@@ -614,6 +683,10 @@ impl Decoder {
             h264_media_codec,
             #[cfg(feature = "mediacodec")]
             h265_media_codec,
+            #[cfg(target_os = "macos")]
+            h264_vt,
+            #[cfg(target_os = "macos")]
+            h265_vt,
             format,
             valid,
             #[cfg(feature = "hwcodec")]
@@ -660,7 +733,7 @@ impl Decoder {
                     bail!("av1 decoder not available");
                 }
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
             video_frame::Union::H264s(h264s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -672,9 +745,13 @@ impl Decoder {
                 if let Some(decoder) = &mut self.h264_ram {
                     return Decoder::handle_hwram_video_frame(decoder, h264s, rgb, &mut self.i420);
                 }
+                #[cfg(target_os = "macos")]
+                if let Some(decoder) = &mut self.h264_vt {
+                    return Decoder::handle_vt_video_frame(decoder, h264s, rgb);
+                }
                 Err(anyhow!("don't support h264!"))
             }
-            #[cfg(any(feature = "hwcodec", feature = "vram"))]
+            #[cfg(any(feature = "hwcodec", feature = "vram", target_os = "macos"))]
             video_frame::Union::H265s(h265s) => {
                 *chroma = Some(Chroma::I420);
                 #[cfg(feature = "vram")]
@@ -685,6 +762,10 @@ impl Decoder {
                 #[cfg(feature = "hwcodec")]
                 if let Some(decoder) = &mut self.h265_ram {
                     return Decoder::handle_hwram_video_frame(decoder, h265s, rgb, &mut self.i420);
+                }
+                #[cfg(target_os = "macos")]
+                if let Some(decoder) = &mut self.h265_vt {
+                    return Decoder::handle_vt_video_frame(decoder, h265s, rgb);
                 }
                 Err(anyhow!("don't support h265!"))
             }
@@ -816,6 +897,21 @@ impl Decoder {
             return decoder.decode(&h264.data, rgb);
         }
         return Ok(false);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn handle_vt_video_frame(
+        decoder: &mut VtDecoder,
+        frames: &EncodedVideoFrames,
+        rgb: &mut ImageRgb,
+    ) -> ResultType<bool> {
+        let mut ret = false;
+        for frame in frames.frames.iter() {
+            if decoder.decode(&frame.data, rgb)? {
+                ret = true;
+            }
+        }
+        Ok(ret)
     }
 
     fn preference(id: Option<&str>) -> (PreferCodec, Chroma) {

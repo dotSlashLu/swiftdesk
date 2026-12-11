@@ -119,6 +119,8 @@ impl<'a> StaticRefresh<'a> {
                 scrap::vram::Driver::AMF => HardwareBackend::Amf,
                 _ => HardwareBackend::Other,
             },
+            #[cfg(target_os = "macos")]
+            EncoderCfg::VideoToolbox(_) => HardwareBackend::VideoToolbox,
             _ => HardwareBackend::Other,
         };
         Self {

@@ -1,4 +1,5 @@
 use std::ptr;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use block::{Block, ConcreteBlock};
 use hbb_common::libc::c_void;
@@ -8,6 +9,9 @@ use super::config::Config;
 use super::display::Display;
 use super::ffi::*;
 use super::frame::Frame;
+
+// kCGDisplayStreamUpdateDirtyRects == 2
+const CG_DISPLAY_STREAM_UPDATE_DIRTY_RECTS: i32 = 2;
 
 pub struct Capturer {
     resources: Option<StreamResources>,
@@ -45,7 +49,7 @@ struct StopState {
 }
 
 impl Capturer {
-    pub fn new<F: Fn(Frame) + 'static>(
+    pub fn new<F: Fn(Option<Frame>) + 'static>(
         display: Display,
         width: usize,
         height: usize,
@@ -55,8 +59,9 @@ impl Capturer {
     ) -> Result<Capturer, CGError> {
         let stop = Arc::new(Mutex::new(StopState::default()));
         let callback_stop = stop.clone();
+        let delivered_first = Arc::new(AtomicBool::new(false));
         let handler: FrameAvailableHandler =
-            ConcreteBlock::new(move |status, _, surface: IOSurfaceRef, _| {
+            ConcreteBlock::new(move |status, _, surface: IOSurfaceRef, update_ref: CGDisplayStreamUpdateRef| {
                 use self::CGDisplayStreamFrameStatus::*;
                 if status == Stopped {
                     let resources = {
@@ -64,11 +69,28 @@ impl Capturer {
                         state.stopped = true;
                         state.resources.take()
                     };
+                    handler(None);
                     drop(resources);
                     return;
                 }
                 if status == FrameComplete && !surface.is_null() {
-                    handler(unsafe { Frame::new(surface) });
+                    // Skip frames with zero dirty rects after the initial frame in O(1)
+                    // without locking or reading the IOSurface on CPU.
+                    if delivered_first.load(Ordering::Relaxed) && !update_ref.is_null() {
+                        let mut rect_count: usize = 0;
+                        let rects = unsafe {
+                            CGDisplayStreamUpdateGetRects(
+                                update_ref,
+                                CG_DISPLAY_STREAM_UPDATE_DIRTY_RECTS,
+                                &mut rect_count,
+                            )
+                        };
+                        if !rects.is_null() && rect_count == 0 {
+                            return;
+                        }
+                    }
+                    delivered_first.store(true, Ordering::Relaxed);
+                    handler(Some(unsafe { Frame::new(surface, height) }));
                 }
             })
             .copy();

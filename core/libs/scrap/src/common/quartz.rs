@@ -1,37 +1,50 @@
 use crate::{quartz, Frame, Pixfmt};
-use std::sync::{Arc, Mutex, TryLockError};
-use std::{io, mem};
+use std::ffi::c_void;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
+use std::io;
+
+struct FrameSlot {
+    frame: Option<quartz::Frame>,
+    stopped: bool,
+}
 
 pub struct Capturer {
     inner: quartz::Capturer,
-    frame: Arc<Mutex<Option<quartz::Frame>>>,
-    saved_raw_data: Vec<u8>, // for faster compare and copy
+    slot: Arc<(Mutex<FrameSlot>, Condvar)>,
 }
 
 impl Capturer {
     pub fn new(display: Display) -> io::Result<Capturer> {
-        let frame = Arc::new(Mutex::new(None));
+        let slot = Arc::new((
+            Mutex::new(FrameSlot {
+                frame: None,
+                stopped: false,
+            }),
+            Condvar::new(),
+        ));
 
-        let f = frame.clone();
+        let slot_cb = slot.clone();
         let inner = quartz::Capturer::new(
             display.0,
             display.width(),
             display.height(),
             quartz::PixelFormat::Argb8888,
             Default::default(),
-            move |inner| {
-                if let Ok(mut f) = f.lock() {
-                    *f = Some(inner);
+            move |maybe_frame| {
+                let (lock, cvar) = &*slot_cb;
+                if let Ok(mut guard) = lock.lock() {
+                    match maybe_frame {
+                        Some(frame) => guard.frame = Some(frame),
+                        None => guard.stopped = true,
+                    }
+                    cvar.notify_one();
                 }
             },
         )
         .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
 
-        Ok(Capturer {
-            inner,
-            frame,
-            saved_raw_data: Vec::new(),
-        })
+        Ok(Capturer { inner, slot })
     }
 
     pub fn width(&self) -> usize {
@@ -44,33 +57,35 @@ impl Capturer {
 }
 
 impl crate::TraitCapturer for Capturer {
-    fn frame<'a>(&'a mut self, _timeout_ms: std::time::Duration) -> io::Result<Frame<'a>> {
+    fn frame<'a>(&'a mut self, timeout: Duration) -> io::Result<Frame<'a>> {
         if self.inner.is_stopped() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Quartz display stream stopped"));
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Quartz display stream stopped",
+            ));
         }
-        match self.frame.try_lock() {
-            Ok(mut handle) => {
-                let mut frame = None;
-                mem::swap(&mut frame, &mut handle);
-
-                match frame {
-                    Some(mut frame) => {
-                        crate::would_block_if_equal(&mut self.saved_raw_data, frame.inner())?;
-                        frame.surface_to_bgra(self.height());
-                        Ok(Frame::PixelBuffer(PixelBuffer {
-                            source: PixelSource::Screen(frame),
-                            width: self.width(),
-                            height: self.height(),
-                        }))
-                    }
-
-                    None => Err(io::ErrorKind::WouldBlock.into()),
-                }
-            }
-
-            Err(TryLockError::WouldBlock) => Err(io::ErrorKind::WouldBlock.into()),
-
-            Err(TryLockError::Poisoned(..)) => Err(io::ErrorKind::Other.into()),
+        let (lock, cvar) = &*self.slot;
+        let mut guard = lock.lock().map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+        if guard.frame.is_none() && !guard.stopped && !timeout.is_zero() {
+            let wait = timeout.min(Duration::from_millis(50));
+            let (g, _) = cvar
+                .wait_timeout_while(guard, wait, |state| state.frame.is_none() && !state.stopped)
+                .map_err(|_| io::Error::from(io::ErrorKind::Other))?;
+            guard = g;
+        }
+        if guard.stopped {
+            return Err(io::Error::new(
+                io::ErrorKind::BrokenPipe,
+                "Quartz display stream stopped",
+            ));
+        }
+        match guard.frame.take() {
+            Some(frame) => Ok(Frame::PixelBuffer(PixelBuffer {
+                source: PixelSource::Screen(frame),
+                width: self.width(),
+                height: self.height(),
+            })),
+            None => Err(io::ErrorKind::WouldBlock.into()),
         }
     }
 }
@@ -102,6 +117,21 @@ impl<'a> PixelBuffer<'a> {
             },
             width,
             height,
+        }
+    }
+
+    #[inline]
+    pub fn iosurface(&self) -> Option<*mut c_void> {
+        match &self.source {
+            PixelSource::Screen(frame) => {
+                let surface = frame.iosurface();
+                if surface.is_null() {
+                    None
+                } else {
+                    Some(surface)
+                }
+            }
+            PixelSource::Bytes { .. } => None,
         }
     }
 }

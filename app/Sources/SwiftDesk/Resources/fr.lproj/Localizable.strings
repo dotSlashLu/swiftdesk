@@ -364,3 +364,5 @@
 "Your Mac. Your permissions." = "Gérez les autorisations de votre Mac.";
 "Your Macs will feel right at home." = "Enregistrez vos Mac ici.";
 "Your Macs, connected" = "Vos Mac connectés";
+"Auto (%@ fps)" = "Auto (%@ ips)";
+"Frame rate" = "Fréquence d’images";

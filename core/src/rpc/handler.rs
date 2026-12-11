@@ -1,11 +1,11 @@
-use super::{emit, send_frame, VideoFrameOut};
+use super::{emit, send_frame_bgra};
 use crate::client::{Data, Interface, QualityStatus};
 use crate::ui_session_interface::{InvokeUiSession, Session};
 use base::message_proto::*;
 use hbb_common::{log, rendezvous_proto::ConnType};
 use serde_json::json;
 use std::sync::{
-    atomic::{AtomicI32, AtomicU32},
+    atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
     Arc, Mutex, RwLock,
 };
 
@@ -14,6 +14,8 @@ use std::sync::{
 #[derive(Clone, Default)]
 pub struct RpcHandler {
     session_id: Arc<Mutex<String>>,
+    session_uuid_hi: Arc<AtomicU64>,
+    session_uuid_lo: Arc<AtomicU64>,
     peer_id: Arc<Mutex<String>>,
     peer_info: Arc<RwLock<PeerInfo>>,
     displays: Arc<RwLock<Vec<DisplayInfo>>>,
@@ -24,6 +26,23 @@ pub struct RpcHandler {
 impl RpcHandler {
     pub fn set_session_id(&self, id: &str) {
         *self.session_id.lock().unwrap() = id.to_owned();
+        if let Ok(uuid) = id.parse::<uuid::Uuid>() {
+            let bytes = uuid.as_bytes();
+            let hi = u64::from_be_bytes(bytes[0..8].try_into().unwrap());
+            let lo = u64::from_be_bytes(bytes[8..16].try_into().unwrap());
+            self.session_uuid_hi.store(hi, Ordering::Release);
+            self.session_uuid_lo.store(lo, Ordering::Release);
+        }
+    }
+
+    #[inline]
+    fn session_uuid_bytes(&self) -> [u8; 16] {
+        let hi = self.session_uuid_hi.load(Ordering::Acquire).to_be_bytes();
+        let lo = self.session_uuid_lo.load(Ordering::Acquire).to_be_bytes();
+        let mut out = [0u8; 16];
+        out[0..8].copy_from_slice(&hi);
+        out[8..16].copy_from_slice(&lo);
+        out
     }
 
     pub fn set_peer_id(&self, id: &str) {
@@ -273,22 +292,18 @@ impl InvokeUiSession for RpcHandler {
                 expected
             );
         });
-        let seq = self.frame_seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let session: [u8; 16] = self
-            .session_id()
-            .parse::<uuid::Uuid>()
-            .map(|id| *id.as_bytes())
-            .unwrap_or_default();
-        send_frame(VideoFrameOut {
+        let seq = self.frame_seq.fetch_add(1, Ordering::Relaxed);
+        let session = self.session_uuid_bytes();
+        send_frame_bgra(
             session,
-            display: display as u32,
-            display_name: display_name.to_owned(),
-            width: rgba.w as u32,
-            height: rows,
+            display as u32,
+            display_name,
+            rgba.w as u32,
+            rows,
             stride,
             seq,
-            data: rgba.raw[..expected].to_vec(),
-        });
+            &rgba.raw[..expected],
+        );
     }
 
     fn msgbox(&self, msgtype: &str, title: &str, text: &str, link: &str, retry: bool) {
