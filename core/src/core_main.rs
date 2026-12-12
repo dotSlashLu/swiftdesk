@@ -238,6 +238,8 @@ pub fn core_main() -> Option<CoreMainAction> {
                 return None;
             }
         }
+        #[cfg(target_os = "macos")]
+        crate::platform::macos::configure_background_process();
         std::thread::spawn(move || crate::start_server(false, no_server));
     } else {
         #[cfg(any(target_os = "linux", target_os = "macos"))]
@@ -419,6 +421,7 @@ pub fn core_main() -> Option<CoreMainAction> {
             }
             #[cfg(target_os = "macos")]
             {
+                crate::platform::macos::configure_background_process();
                 crate::start_server(true, false);
             }
             return None;

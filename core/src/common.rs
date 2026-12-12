@@ -3085,7 +3085,7 @@ pub fn get_control_permission(
     }
 }
 
-pub(crate) const DEFAULT_DIRECT_ACCESS_PORT: u16 = (hbb_common::config::RELAY_PORT + 1) as u16;
+pub(crate) use base::DEFAULT_DIRECT_ACCESS_PORT;
 
 pub fn is_direct_ip_access(peer: &str) -> bool {
     hbb_common::is_ip_str(peer) || hbb_common::is_domain_port_str(peer)

@@ -1006,24 +1006,61 @@ extern "C" double MacSecondsSinceLastUserInput(void) {
     return CGEventSourceSecondsSinceLastEventType(kCGEventSourceStateHIDSystemState, kCGAnyInputEventType);
 }
 
-static void WakeDisplays(void) {
-    bool started = false;
-    for (int i = 0; i < 30; i++) {
-        bool anyAsleep = false;
-        std::vector<CGDirectDisplayID> ids;
-        if (ListDisplays(false, ids)) {
-            for (CGDirectDisplayID id : ids) {
-                if (CGDisplayIsAsleep(id)) {
-                    anyAsleep = true;
-                    break;
-                }
+typedef struct {
+    uint64_t total_ms;
+    uint64_t lock_ms;
+    uint64_t wake_ms;
+    uint64_t enumerate_ms;
+    uint64_t write_ms;
+    uint64_t config_complete_ms;
+    uint32_t display_count;
+    uint32_t asleep_before;
+    uint32_t asleep_after;
+    int32_t cg_error;
+    int32_t fail_stage;
+} MacDisplayOpTimings;
+
+static uint64_t ElapsedMs(CFAbsoluteTime since) {
+    double delta = (CFAbsoluteTimeGetCurrent() - since) * 1000.0;
+    return delta > 0.0 ? (uint64_t)delta : 0;
+}
+
+static uint32_t CountAsleepDisplays(void) {
+    uint32_t asleep = 0;
+    std::vector<CGDirectDisplayID> ids;
+    if (ListDisplays(false, ids)) {
+        for (CGDirectDisplayID id : ids) {
+            if (CGDisplayIsAsleep(id)) {
+                asleep++;
             }
         }
-        if (!anyAsleep) {
+    }
+    return asleep;
+}
+
+static void WakeDisplays(MacDisplayOpTimings *timings) {
+    CFAbsoluteTime started = CFAbsoluteTimeGetCurrent();
+    bool startedTask = false;
+    uint32_t initialAsleep = CountAsleepDisplays();
+    if (timings) timings->asleep_before = initialAsleep;
+    if (initialAsleep == 0) {
+        if (timings) {
+            timings->asleep_after = 0;
+            timings->wake_ms = 0;
+        }
+        return;
+    }
+    for (int i = 0; i < 30; i++) {
+        uint32_t asleep = CountAsleepDisplays();
+        if (asleep == 0) {
+            if (timings) {
+                timings->asleep_after = 0;
+                timings->wake_ms = ElapsedMs(started);
+            }
             return;
         }
-        if (!started) {
-            started = true;
+        if (!startedTask) {
+            startedTask = true;
             NSTask *task = [[NSTask alloc] init];
             task.launchPath = @"/usr/bin/caffeinate";
             task.arguments = @[@"-u", @"-t", @"8"];
@@ -1036,23 +1073,42 @@ static void WakeDisplays(void) {
         }
         usleep(100 * 1000);
     }
+    if (timings) {
+        timings->asleep_after = CountAsleepDisplays();
+        timings->wake_ms = ElapsedMs(started);
+    }
 }
 
-extern "C" bool MacDisablePhysicalDisplays(CGDirectDisplayID keepDisplay) {
+extern "C" bool MacDisablePhysicalDisplaysWithTimings(CGDirectDisplayID keepDisplay,
+                                                      MacDisplayOpTimings *timings) {
+    if (timings) memset(timings, 0, sizeof(*timings));
+    CFAbsoluteTime totalStart = CFAbsoluteTimeGetCurrent();
+    auto finish = [&](bool ok, int32_t stage, CGError err) {
+        if (timings) {
+            timings->total_ms = ElapsedMs(totalStart);
+            timings->fail_stage = ok ? 0 : stage;
+            timings->cg_error = (int32_t)err;
+        }
+        return ok;
+    };
     @autoreleasepool {
         NSString *path = SwiftDeskDisplayStatePath();
+        CFAbsoluteTime lockStart = CFAbsoluteTimeGetCurrent();
         DisplayStateLock lock(path);
-        if (!lock || [[NSFileManager defaultManager] fileExistsAtPath:path]) return false;
-        if (!CGDisplayIsActive(keepDisplay)) return false;
+        if (timings) timings->lock_ms = ElapsedMs(lockStart);
+        if (!lock) return finish(false, 1, kCGErrorFailure);
+        if ([[NSFileManager defaultManager] fileExistsAtPath:path]) return finish(false, 2, kCGErrorFailure);
+        if (!CGDisplayIsActive(keepDisplay)) return finish(false, 3, kCGErrorFailure);
 
-        WakeDisplays();
+        WakeDisplays(timings);
+        CFAbsoluteTime enumStart = CFAbsoluteTimeGetCurrent();
         std::vector<CGDirectDisplayID> ids;
-        if (!ListDisplays(true, ids)) return false;
+        if (!ListDisplays(true, ids)) return finish(false, 4, kCGErrorFailure);
         NSMutableArray *items = [NSMutableArray array];
         for (CGDirectDisplayID id : ids) {
             if (id == keepDisplay || IsSwiftDeskDisplay(id)) continue;
             CGDisplayModeRef mode = CGDisplayCopyDisplayMode(id);
-            if (!mode) return false;
+            if (!mode) return finish(false, 5, kCGErrorFailure);
             CGRect bounds = CGDisplayBounds(id);
             [items addObject:@{
                 @"owner": @(getpid()),
@@ -1068,20 +1124,59 @@ extern "C" bool MacDisablePhysicalDisplays(CGDirectDisplayID keepDisplay) {
             }];
             CGDisplayModeRelease(mode);
         }
-        if (items.count == 0) return true;
-        if (![items writeToFile:path atomically:YES]) return false;
+        if (timings) {
+            timings->enumerate_ms = ElapsedMs(enumStart);
+            timings->display_count = (uint32_t)items.count;
+        }
+        if (items.count == 0) return finish(true, 0, kCGErrorSuccess);
 
+        CFAbsoluteTime writeStart = CFAbsoluteTimeGetCurrent();
+        if (![items writeToFile:path atomically:YES]) return finish(false, 6, kCGErrorFailure);
+        if (timings) timings->write_ms = ElapsedMs(writeStart);
+
+        auto removeStaleRecord = [&]() {
+            bool allStillActive = true;
+            for (NSDictionary *item in items) {
+                CGDirectDisplayID id = [item[@"id"] unsignedIntValue];
+                if (!CGDisplayIsActive(id)) {
+                    allStillActive = false;
+                    break;
+                }
+            }
+            if (allStillActive) {
+                [[NSFileManager defaultManager] removeItemAtPath:path error:nil];
+            }
+        };
+
+        CFAbsoluteTime configStart = CFAbsoluteTimeGetCurrent();
         CGDisplayConfigRef config = NULL;
-        if (CGBeginDisplayConfiguration(&config) != kCGErrorSuccess) return false;
+        CGError cgErr = CGBeginDisplayConfiguration(&config);
+        if (cgErr != kCGErrorSuccess) {
+            removeStaleRecord();
+            return finish(false, 7, cgErr);
+        }
         for (NSDictionary *item in items) {
             CGDirectDisplayID id = [item[@"id"] unsignedIntValue];
-            if (CGSConfigureDisplayEnabled(config, id, false) != kCGErrorSuccess) {
+            cgErr = CGSConfigureDisplayEnabled(config, id, false);
+            if (cgErr != kCGErrorSuccess) {
                 CGCancelDisplayConfiguration(config);
-                return false;
+                if (timings) timings->config_complete_ms = ElapsedMs(configStart);
+                removeStaleRecord();
+                return finish(false, 8, cgErr);
             }
         }
-        return CGCompleteDisplayConfiguration(config, kCGConfigureForSession) == kCGErrorSuccess;
+        cgErr = CGCompleteDisplayConfiguration(config, kCGConfigureForSession);
+        if (timings) timings->config_complete_ms = ElapsedMs(configStart);
+        if (cgErr != kCGErrorSuccess) {
+            removeStaleRecord();
+            return finish(false, 9, cgErr);
+        }
+        return finish(true, 0, kCGErrorSuccess);
     }
+}
+
+extern "C" bool MacDisablePhysicalDisplays(CGDirectDisplayID keepDisplay) {
+    return MacDisablePhysicalDisplaysWithTimings(keepDisplay, NULL);
 }
 
 static CGDirectDisplayID SavedDisplayID(NSDictionary *item, bool forEnable = false) {
@@ -1140,11 +1235,19 @@ static bool RestoreDisplayLayout(CGDirectDisplayID id, NSDictionary *item) {
             }
         }
     }
+    int32_t targetX = [item[@"x"] intValue];
+    int32_t targetY = [item[@"y"] intValue];
+    CGRect bounds = CGDisplayBounds(id);
+    bool originMatches = (int32_t)llround(bounds.origin.x) == targetX
+        && (int32_t)llround(bounds.origin.y) == targetY;
+    if (!modes && originMatches) {
+        return true;
+    }
     CGDisplayConfigRef config = NULL;
     bool restored = false;
     if ((!modes || preferred) && CGBeginDisplayConfiguration(&config) == kCGErrorSuccess) {
         if ((!preferred || CGConfigureDisplayWithDisplayMode(config, id, preferred, NULL) == kCGErrorSuccess)
-            && CGConfigureDisplayOrigin(config, id, [item[@"x"] intValue], [item[@"y"] intValue]) == kCGErrorSuccess) {
+            && (originMatches || CGConfigureDisplayOrigin(config, id, targetX, targetY) == kCGErrorSuccess)) {
             restored = CGCompleteDisplayConfiguration(config, kCGConfigureForSession) == kCGErrorSuccess;
         } else {
             CGCancelDisplayConfiguration(config);
@@ -1156,17 +1259,32 @@ static bool RestoreDisplayLayout(CGDirectDisplayID id, NSDictionary *item) {
 
 // 0: recovery pending, no physical display confirmed. 1: a physical display
 // is active, but the layout is still pending. 2: no recovery record remains.
-extern "C" int MacRestorePhysicalDisplays(uint32_t owner, bool restoreLayout) {
+extern "C" int MacRestorePhysicalDisplaysWithTimings(uint32_t owner,
+                                                     bool restoreLayout,
+                                                     MacDisplayOpTimings *timings) {
+    if (timings) memset(timings, 0, sizeof(*timings));
+    CFAbsoluteTime totalStart = CFAbsoluteTimeGetCurrent();
+    auto finish = [&](int result, int32_t stage) {
+        if (timings) {
+            timings->total_ms = ElapsedMs(totalStart);
+            timings->fail_stage = stage;
+        }
+        return result;
+    };
     @autoreleasepool {
         NSString *path = SwiftDeskDisplayStatePath();
+        CFAbsoluteTime lockStart = CFAbsoluteTimeGetCurrent();
         DisplayStateLock lock(path);
-        if (!lock) return 0;
-        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return 2;
+        if (timings) timings->lock_ms = ElapsedMs(lockStart);
+        if (!lock) return finish(0, 1);
+        if (![[NSFileManager defaultManager] fileExistsAtPath:path]) return finish(2, 0);
         NSArray *items = [NSArray arrayWithContentsOfFile:path];
-        if (!items) return 0;
-        if (owner != 0 && items.count > 0 && [items[0][@"owner"] unsignedIntValue] != owner) return 2;
+        if (!items) return finish(0, 2);
+        if (timings) timings->display_count = (uint32_t)items.count;
+        if (owner != 0 && items.count > 0 && [items[0][@"owner"] unsignedIntValue] != owner) return finish(2, 0);
 
-        WakeDisplays();
+        WakeDisplays(timings);
+        CFAbsoluteTime configStart = CFAbsoluteTimeGetCurrent();
         for (NSDictionary *item in items) {
             CGDirectDisplayID id = SavedDisplayID(item, true);
             if (id != kCGNullDirectDisplay) EnableDisplay(id);
@@ -1179,15 +1297,22 @@ extern "C" int MacRestorePhysicalDisplays(uint32_t owner, bool restoreLayout) {
                     [pending addObject:item];
                 }
             }
+            if (timings) timings->config_complete_ms = ElapsedMs(configStart);
             if (pending.count == 0 && [[NSFileManager defaultManager] removeItemAtPath:path error:nil]) {
-                return 2;
+                return finish(2, 0);
             }
             if (pending.count > 0 && pending.count < items.count) {
                 [pending writeToFile:path atomically:YES];
             }
+            return finish(MacHasActivePhysicalDisplay() ? 1 : 0, 3);
         }
-        return MacHasActivePhysicalDisplay() ? 1 : 0;
+        if (timings) timings->config_complete_ms = ElapsedMs(configStart);
+        return finish(MacHasActivePhysicalDisplay() ? 1 : 0, 0);
     }
+}
+
+extern "C" int MacRestorePhysicalDisplays(uint32_t owner, bool restoreLayout) {
+    return MacRestorePhysicalDisplaysWithTimings(owner, restoreLayout, NULL);
 }
 
 extern "C" void MacInjectMouse(int32_t mask, int32_t x, int32_t y) {
@@ -1490,6 +1615,43 @@ extern "C" void MacMoveWindowsToDisplay(uint32_t displayID) {
 @property(nonatomic, readonly) CGDirectDisplayID displayID;
 @end
 
+// Fixed 2-slot serial ring for adaptive virtual displays.
+// macOS persists a ColorSync ICC profile and WindowServer display entry per
+// unique (vendorID, productID, serialNum) tuple; random/monotonic serials leak
+// profiles indefinitely and can drive colorsyncd / colorsync.useragent into a
+// high-CPU loop. Using two fixed slots caps persisted system entries at 2 while
+// still avoiding collisions if a previous virtual display is retiring
+// asynchronously when a new one is created.
+static constexpr uint32_t kAdaptiveDisplaySerials[2] = {0x53440001u, 0x53440002u};
+static std::mutex gAdaptiveSerialMutex;
+static uint32_t gNextAdaptiveSerialSlot = 0;
+
+static uint32_t PickAdaptiveDisplaySerial(void) {
+    std::lock_guard<std::mutex> lock(gAdaptiveSerialMutex);
+    bool inUse[2] = {false, false};
+    std::vector<CGDirectDisplayID> ids;
+    if (ListDisplays(false, ids)) {
+        for (CGDirectDisplayID id : ids) {
+            if (!IsSwiftDeskDisplay(id)) {
+                continue;
+            }
+            uint32_t serial = CGDisplaySerialNumber(id);
+            if (serial == kAdaptiveDisplaySerials[0]) {
+                inUse[0] = true;
+            } else if (serial == kAdaptiveDisplaySerials[1]) {
+                inUse[1] = true;
+            }
+        }
+    }
+    uint32_t preferred = gNextAdaptiveSerialSlot & 1u;
+    uint32_t chosen = preferred;
+    if (inUse[preferred] && !inUse[preferred ^ 1u]) {
+        chosen = preferred ^ 1u;
+    }
+    gNextAdaptiveSerialSlot = chosen ^ 1u;
+    return kAdaptiveDisplaySerials[chosen];
+}
+
 // Returns a retained handle, or NULL when the private API is unavailable or the
 // display could not be brought online. The display is created with the given
 // mode list; callers pass a single mode so it comes up at exactly that size.
@@ -1499,29 +1661,31 @@ extern "C" void *MacCreateAdaptiveVirtualDisplay(uint32_t width,
                                                  const uint32_t *heights,
                                                  uint32_t count) {
     @autoreleasepool {
-        // macOS keys displays by vendor/product/serial. A released display is
-        // removed asynchronously, so a fresh serial per create avoids colliding
-        // with one that is still registered.
-        static uint32_t serial = arc4random_uniform(0x7fffffff);
-
         CGVirtualDisplayDescriptor *descriptor = [CGVirtualDisplayDescriptor new];
         if (descriptor == nil) {
             return NULL;
         }
-        descriptor.name = @"RustDesk Virtual Display";
+        descriptor.name = @"SwiftDesk Virtual Display";
         descriptor.queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
         // The same display is resized in place, including portrait viewports.
         descriptor.maxPixelsWide = MAX(8192u, width);
         descriptor.maxPixelsHigh = MAX(8192u, height);
         descriptor.sizeInMillimeters =
             CGSizeMake(width * 25.4 / 110.0, height * 25.4 / 110.0);
-        descriptor.serialNum = ++serial;
+        descriptor.serialNum = PickAdaptiveDisplaySerial();
         descriptor.vendorID = 0x5244;
         descriptor.productID = 0x5644;
         descriptor.redPrimary = CGPointMake(0.64, 0.33);
         descriptor.greenPrimary = CGPointMake(0.30, 0.60);
         descriptor.bluePrimary = CGPointMake(0.15, 0.06);
         descriptor.whitePoint = CGPointMake(0.3127, 0.3290);
+        uint32_t createdSerial = descriptor.serialNum;
+        descriptor.terminationHandler = ^(id terminatedDisplay) {
+            CGDirectDisplayID tid =
+                terminatedDisplay ? [(CGVirtualDisplay *)terminatedDisplay displayID] : 0;
+            NSLog(@"SwiftDesk: CGVirtualDisplay terminated id=%u serial=%u",
+                  (unsigned)tid, (unsigned)createdSerial);
+        };
 
         CGVirtualDisplay *display =
             [[CGVirtualDisplay alloc] initWithDescriptor:descriptor];
@@ -1577,6 +1741,19 @@ extern "C" bool MacResizeAdaptiveVirtualDisplay(void *handle, uint32_t width, ui
         [settings release];
         [mode release];
         return applied;
+    }
+}
+
+// Keep the bundled core binary inside SwiftDesk.app/Contents/MacOS out of the
+// Dock and App Switcher when host services first touch AppKit (NSScreen,
+// NSCursor, NSWorkspace, NSPasteboard).
+extern "C" bool MacConfigureBackgroundProcess(void) {
+    @autoreleasepool {
+        NSApplication *app = [NSApplication sharedApplication];
+        if ([app setActivationPolicy:NSApplicationActivationPolicyProhibited]) {
+            return true;
+        }
+        return [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
     }
 }
 

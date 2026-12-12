@@ -20,6 +20,22 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[repr(C)]
+#[derive(Default, Debug)]
+struct MacDisplayOpTimings {
+    total_ms: u64,
+    lock_ms: u64,
+    wake_ms: u64,
+    enumerate_ms: u64,
+    write_ms: u64,
+    config_complete_ms: u64,
+    display_count: u32,
+    asleep_before: u32,
+    asleep_after: u32,
+    cg_error: i32,
+    fail_stage: i32,
+}
+
 extern "C" {
     fn MacCreateAdaptiveVirtualDisplay(
         width: u32,
@@ -32,8 +48,16 @@ extern "C" {
     fn MacResizeAdaptiveVirtualDisplay(handle: *mut c_void, width: u32, height: u32) -> bool;
     fn MacReleaseAdaptiveVirtualDisplay(handle: *mut c_void);
     fn MacIsAdaptiveVirtualDisplay(id: u32) -> bool;
-    fn MacDisablePhysicalDisplays(keep_display: u32) -> bool;
+    fn MacDisablePhysicalDisplaysWithTimings(
+        keep_display: u32,
+        timings: *mut MacDisplayOpTimings,
+    ) -> bool;
     fn MacRestorePhysicalDisplays(owner_pid: u32, restore_layout: bool) -> i32;
+    fn MacRestorePhysicalDisplaysWithTimings(
+        owner_pid: u32,
+        restore_layout: bool,
+        timings: *mut MacDisplayOpTimings,
+    ) -> i32;
     fn MacHasActivePhysicalDisplay() -> bool;
     fn MacSecondsSinceLastUserInput() -> f64;
 }
@@ -70,7 +94,9 @@ static STATE: Mutex<DisplayState> = Mutex::new(DisplayState {
 
 const RECONNECT_GRACE: Duration = Duration::from_secs(90);
 const RECOVERY_RETRY: Duration = Duration::from_secs(5);
-const DISPLAY_TIMEOUT: Duration = Duration::from_secs(2);
+const DISPLAY_READY_TIMEOUT: Duration = Duration::from_secs(6);
+const FIRST_FRAME_TIMEOUT: Duration = Duration::from_secs(3);
+const RETIRE_TIMEOUT: Duration = Duration::from_secs(2);
 const LOCK_SCREEN_SIZE: (u32, u32) = (1024, 640);
 const MAX_SIDE: u32 = 8192;
 const MAX_PIXELS: u64 = 33_554_432;
@@ -148,7 +174,13 @@ fn display_mode_snapshot(id: u32) -> String {
         )
     }
 
-    let current = CGDisplay::new(id).display_mode().as_ref().map(describe);
+    let cg = CGDisplay::new(id);
+    let bounds = cg.bounds();
+    let (online, active) = unsafe { (CGDisplayIsOnline(id) != 0, CGDisplayIsActive(id) != 0) };
+    let asleep = cg.is_asleep();
+    let pixels_w = cg.pixels_wide();
+    let pixels_h = cg.pixels_high();
+    let current = cg.display_mode().as_ref().map(describe);
     let available = unsafe {
         let show_duplicates =
             CFString::wrap_under_get_rule(kCGDisplayShowDuplicateLowResolutionModes);
@@ -166,7 +198,10 @@ fn display_mode_snapshot(id: u32) -> String {
                 .collect::<Vec<_>>()
         })
     };
-    format!("current_mode={current:?} available_modes={available:?}")
+    format!(
+        "online={online} active={active} asleep={asleep} bounds=({:.0},{:.0},{:.0}x{:.0}) pixels={pixels_w}x{pixels_h} current_mode={current:?} available_modes={available:?}",
+        bounds.origin.x, bounds.origin.y, bounds.size.width, bounds.size.height
+    )
 }
 
 fn retire_display(display: Active) {
@@ -174,7 +209,7 @@ fn retire_display(display: Active) {
     drop(display);
     // Give WindowServer a chance to retire the old slot before publishing the
     // new layout. The capturer still verifies identity if removal is deferred.
-    let deadline = Instant::now() + DISPLAY_TIMEOUT;
+    let deadline = Instant::now() + RETIRE_TIMEOUT;
     while find_active_display(id).is_some() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(30));
     }
@@ -187,9 +222,16 @@ fn wait_for_capture(
     phase: &str,
 ) -> ResultType<()> {
     let started = Instant::now();
-    let deadline = started + DISPLAY_TIMEOUT;
+    let deadline = started + DISPLAY_READY_TIMEOUT;
     let mut stream_started = false;
+    let mut attempts: u32 = 0;
+    let mut display_ready_ms: Option<u128> = None;
+    let mut last_capturer_start_ms: Option<u128> = None;
+    let mut last_frame_wait_ms: Option<u128> = None;
+    let mut grace_retry_used = false;
     loop {
+        attempts += 1;
+        let mut transient_stop = false;
         let issue = if let Some(display) = find_active_display(id) {
             let width = display.width();
             let height = display.height();
@@ -197,7 +239,11 @@ fn wait_for_capture(
                 && height > 0
                 && size.map_or(true, |size| size == (width as u32, height as u32))
             {
+                if display_ready_ms.is_none() {
+                    display_ready_ms = Some(started.elapsed().as_millis());
+                }
                 let (send, receive) = mpsc::sync_channel(1);
+                let start_call = Instant::now();
                 match Capturer::new(
                     display,
                     width,
@@ -209,30 +255,40 @@ fn wait_for_capture(
                     },
                 ) {
                     Ok(stream) => {
+                        let start_ms = start_call.elapsed().as_millis();
+                        last_capturer_start_ms = Some(start_ms);
                         if !stream_started {
                             log::info!(
-                                "Display {id} capture started phase={phase:?} mode={width}x{height} first_frame_required={require_frame} elapsed_ms={}",
+                                "Display {id} capture started phase={phase:?} mode={width}x{height} first_frame_required={require_frame} attempt={attempts} display_ready_ms={display_ready_ms:?} capturer_start_ms={start_ms} elapsed_ms={}",
                                 started.elapsed().as_millis()
                             );
                             stream_started = true;
                         }
-                        let ready = !require_frame
-                            || receive
-                                .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                                .is_ok();
+                        // Starting the stream can block during display reconfiguration.
+                        // Always allow a full first-frame budget after startup returns.
+                        let frame_wait = Instant::now();
+                        let ready =
+                            !require_frame || receive.recv_timeout(FIRST_FRAME_TIMEOUT).is_ok();
+                        let frame_ms = frame_wait.elapsed().as_millis();
+                        last_frame_wait_ms = Some(frame_ms);
                         if stream.is_stopped() {
-                            format!("capture stream stopped at {width}×{height}")
+                            transient_stop = true;
+                            format!("capture stream stopped at {width}×{height} (attempt {attempts})")
                         } else if ready {
                             log::info!(
-                                "Display {id} capture ready phase={phase:?} first_frame_checked={require_frame} elapsed_ms={}",
+                                "Display {id} capture ready phase={phase:?} first_frame_checked={require_frame} attempt={attempts} display_ready_ms={display_ready_ms:?} capturer_start_ms={start_ms} first_frame_ms={frame_ms} elapsed_ms={}",
                                 started.elapsed().as_millis()
                             );
                             return Ok(());
                         } else {
-                            format!("capture stream at {width}×{height} produced no live frame")
+                            format!(
+                                "capture stream at {width}×{height} produced no live frame within {}ms (attempt {attempts})",
+                                FIRST_FRAME_TIMEOUT.as_millis()
+                            )
                         }
                     }
                     Err(err) => {
+                        last_capturer_start_ms = Some(start_call.elapsed().as_millis());
                         format!("could not start Quartz capture at {width}×{height}: {err:?}")
                     }
                 }
@@ -243,17 +299,35 @@ fn wait_for_capture(
             "the display is absent from the active display list".into()
         };
         if Instant::now() >= deadline {
+            // If CGDisplayStreamStart blocked past the deadline and transiently stopped
+            // while WindowServer settled, allow one clean retry before failing.
+            if transient_stop && !grace_retry_used {
+                grace_retry_used = true;
+                log::info!(
+                    "Display {id} capture stopped transiently during reconfiguration phase={phase:?} attempt={attempts} elapsed_ms={}; retrying once",
+                    started.elapsed().as_millis()
+                );
+                thread::sleep(Duration::from_millis(120));
+                continue;
+            }
             let online_displays = Display::online().map(|displays| {
                 displays
                     .into_iter()
-                    .map(|display| (display.id(), display.is_active(), display.is_primary()))
+                    .map(|display| {
+                        (
+                            display.id(),
+                            display.is_active(),
+                            display.is_primary(),
+                            display.width(),
+                            display.height(),
+                        )
+                    })
                     .collect::<Vec<_>>()
             });
-            let (online, active) =
-                unsafe { (CGDisplayIsOnline(id) != 0, CGDisplayIsActive(id) != 0) };
             log::warn!(
-                "Display {id} capture timed out phase={phase:?} requested_mode={size:?} first_frame_required={require_frame} stream_started={stream_started} elapsed_ms={} candidate_online={online} candidate_active={active} online_displays(id,active,primary)={online_displays:?} reason={issue}",
-                started.elapsed().as_millis()
+                "Display {id} capture timed out phase={phase:?} requested_mode={size:?} first_frame_required={require_frame} stream_started={stream_started} attempts={attempts} display_ready_ms={display_ready_ms:?} capturer_start_ms={last_capturer_start_ms:?} first_frame_ms={last_frame_wait_ms:?} elapsed_ms={} snapshot=[{}] online_displays(id,active,primary,w,h)={online_displays:?} reason={issue}",
+                started.elapsed().as_millis(),
+                display_mode_snapshot(id)
             );
             bail!("Display {id} did not become ready: {issue}");
         }
@@ -263,6 +337,7 @@ fn wait_for_capture(
 
 fn create_ready_display(size: (u32, u32), require_frame: bool) -> ResultType<Active> {
     let (width, height) = size;
+    let create_started = Instant::now();
     let handle = unsafe { MacCreateAdaptiveVirtualDisplay(width, height, &width, &height, 1) };
     if handle.is_null() {
         bail!("Failed to create the virtual display");
@@ -275,8 +350,10 @@ fn create_ready_display(size: (u32, u32), require_frame: bool) -> ResultType<Act
         bail!("The virtual display has no display ID");
     }
     log::info!(
-        "Created virtual display {} mode={width}x{height}",
-        display.id
+        "Created virtual display {} mode={width}x{height} create_ms={} snapshot=[{}]",
+        display.id,
+        create_started.elapsed().as_millis(),
+        display_mode_snapshot(display.id)
     );
     wait_for_capture(display.id, Some(size), require_frame, "initial capture")?;
     Ok(display)
@@ -320,7 +397,15 @@ impl DisplayState {
     }
 }
 
-pub fn apply_viewport(conn_id: i32, wanted: (u32, u32)) -> ResultType<AppliedViewport> {
+fn lock_screen_virtual_display_usable(locked: bool, isolated: bool, is_primary: bool) -> bool {
+    !locked || isolated || is_primary
+}
+
+pub fn apply_viewport(
+    conn_id: i32,
+    wanted: (u32, u32),
+    preserve_physical_displays: bool,
+) -> ResultType<AppliedViewport> {
     let mut state = STATE.lock().unwrap();
     if state.owner != Some(conn_id) {
         bail!("The display request no longer belongs to an active session");
@@ -332,10 +417,23 @@ pub fn apply_viewport(conn_id: i32, wanted: (u32, u32)) -> ResultType<AppliedVie
         .and_then(|active| find_active_display(active.id))
     {
         let matches = (display.width() as u32, display.height() as u32) == wanted;
-        if locked || matches {
+        if locked {
+            if !lock_screen_virtual_display_usable(
+                true,
+                !unsafe { MacHasActivePhysicalDisplay() },
+                display.is_primary(),
+            ) {
+                bail!("The virtual display is not primary on the locked Mac; use the physical display to unlock");
+            }
             return Ok(AppliedViewport {
                 id: display.id(),
-                deferred: locked && !matches,
+                deferred: !matches,
+            });
+        }
+        if matches {
+            return Ok(AppliedViewport {
+                id: display.id(),
+                deferred: false,
             });
         }
         // Replacing the entire display for every drag can strand a new display
@@ -376,8 +474,12 @@ pub fn apply_viewport(conn_id: i32, wanted: (u32, u32)) -> ResultType<AppliedVie
         return Ok(AppliedViewport { id, deferred: false });
     }
     let size = if locked { LOCK_SCREEN_SIZE } else { wanted };
-    let isolate =
-        state.active.is_none() && std::env::var("SWIFTDESK_SINGLE_DISPLAY").as_deref() != Ok("0");
+    let isolate = !preserve_physical_displays
+        && state.active.is_none()
+        && std::env::var("SWIFTDESK_SINGLE_DISPLAY").as_deref() != Ok("0");
+    if locked && !isolate && unsafe { MacHasActivePhysicalDisplay() } {
+        bail!("Cannot switch to a secondary virtual display while the Mac is locked");
+    }
     log::info!(
         "Preparing virtual display connection={conn_id} requested={wanted:?} mode={size:?} locked={locked} isolate={isolate} previous={:?}",
         state.active.as_ref().map(|display| display.id)
@@ -388,33 +490,72 @@ pub fn apply_viewport(conn_id: i32, wanted: (u32, u32)) -> ResultType<AppliedVie
     let candidate = create_ready_display(size, !(locked && isolate))?;
     if !locked && screen_locked() {
         if let Some(active) = &state.active {
-            if find_active_display(active.id).is_some() {
-                return Ok(AppliedViewport {
-                    id: active.id,
-                    deferred: true,
-                });
+            if let Some(display) = find_active_display(active.id) {
+                if lock_screen_virtual_display_usable(
+                    true,
+                    !unsafe { MacHasActivePhysicalDisplay() },
+                    display.is_primary(),
+                ) {
+                    return Ok(AppliedViewport {
+                        id: active.id,
+                        deferred: true,
+                    });
+                }
             }
+        }
+        if !isolate && unsafe { MacHasActivePhysicalDisplay() } {
+            retire_display(candidate);
+            bail!("Cannot switch to a secondary virtual display while the Mac is locked");
         }
     }
 
     if isolate {
+        let mut disable_timings = MacDisplayOpTimings::default();
+        let mut isolated = false;
         if let Err(err) = state.start_guard() {
             log::warn!("Leaving physical displays active: {err:#}");
-        } else if !unsafe { MacDisablePhysicalDisplays(candidate.id) } {
-            let _ = unsafe { MacRestorePhysicalDisplays(0, true) };
-            log::warn!("Failed to disable physical displays");
+        } else if !unsafe {
+            MacDisablePhysicalDisplaysWithTimings(candidate.id, &mut disable_timings)
+        } {
+            let mut restore_timings = MacDisplayOpTimings::default();
+            let restore_rc = unsafe {
+                MacRestorePhysicalDisplaysWithTimings(0, true, &mut restore_timings)
+            };
+            log::warn!(
+                "Failed to disable physical displays for virtual display {} timings={disable_timings:?} rollback_rc={restore_rc} rollback_timings={restore_timings:?}",
+                candidate.id
+            );
         } else {
+            let physical_active = unsafe { MacHasActivePhysicalDisplay() };
+            isolated = !physical_active;
             log::info!(
-                "Configured physical displays for virtual display {} physical_active={}",
-                candidate.id,
-                unsafe { MacHasActivePhysicalDisplay() }
+                "Configured physical displays for virtual display {} physical_active={physical_active} timings={disable_timings:?}",
+                candidate.id
             );
         }
+        let is_primary = find_active_display(candidate.id).is_some_and(|display| display.is_primary());
+        if !lock_screen_virtual_display_usable(locked || screen_locked(), isolated, is_primary) {
+            log::warn!(
+                "Refusing non-primary virtual display {} while the Mac is locked; falling back to physical display",
+                candidate.id
+            );
+            retire_display(candidate);
+            bail!("Could not isolate the virtual display for the lock screen");
+        }
         if let Err(err) = wait_for_capture(candidate.id, None, true, "capture after isolation") {
-            if unsafe { MacRestorePhysicalDisplays(0, false) } == 0 {
+            let mut restore_timings = MacDisplayOpTimings::default();
+            if unsafe { MacRestorePhysicalDisplaysWithTimings(0, false, &mut restore_timings) }
+                == 0
+            {
+                log::warn!(
+                    "Isolation capture failed and physical restore is still pending timings={restore_timings:?}"
+                );
                 // The live handle is needed until the recovery monitor can restore a display.
                 state.active = Some(candidate);
             } else {
+                log::info!(
+                    "Isolation capture failed; restored physical display timings={restore_timings:?}"
+                );
                 retire_display(candidate);
                 let _ = state.finish_restore();
             }
@@ -436,11 +577,23 @@ pub fn apply_viewport(conn_id: i32, wanted: (u32, u32)) -> ResultType<AppliedVie
 pub fn use_physical_display(conn_id: i32, requested: Option<u32>) -> ResultType<u32> {
     let mut state = STATE.lock().unwrap();
     let owns_display = state.owner == Some(conn_id);
-    if screen_locked() && owns_display && state.active.is_some() {
+    if screen_locked()
+        && owns_display
+        && state.active.is_some()
+        && !unsafe { MacHasActivePhysicalDisplay() }
+    {
         bail!("The adaptive display is in use by the locked Mac");
     }
-    if owns_display && unsafe { MacRestorePhysicalDisplays(0, false) } == 0 {
-        bail!("No physical display was restored; keeping the virtual display active");
+    if owns_display {
+        let mut restore_timings = MacDisplayOpTimings::default();
+        let restore_rc =
+            unsafe { MacRestorePhysicalDisplaysWithTimings(0, false, &mut restore_timings) };
+        log::info!(
+            "Physical display switch restore connection={conn_id} requested={requested:?} rc={restore_rc} timings={restore_timings:?}"
+        );
+        if restore_rc == 0 {
+            bail!("No physical display was restored; keeping the virtual display active");
+        }
     }
     let mut displays: Vec<_> = Display::online()
         .map_err(|err| hbb_common::anyhow::anyhow!("Failed to enumerate displays: {err:?}"))?
@@ -581,6 +734,14 @@ mod tests {
         assert!(!cleanup_due(None, Some(now + RECONNECT_GRACE), now));
         assert!(cleanup_due(None, Some(now), now));
         assert!(!cleanup_due(Some(42), Some(now), now));
+    }
+
+    #[test]
+    fn lock_screen_rejects_secondary_non_isolated_virtual_display() {
+        assert!(!lock_screen_virtual_display_usable(true, false, false));
+        assert!(lock_screen_virtual_display_usable(true, true, false));
+        assert!(lock_screen_virtual_display_usable(true, false, true));
+        assert!(lock_screen_virtual_display_usable(false, false, false));
     }
 
     #[test]

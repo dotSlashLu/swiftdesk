@@ -100,6 +100,8 @@ message Features {
   reserved 2;
   bool port_forward_mux = 3;
   bool swiftdesk_adaptive_display = 1000;
+  bool swiftdesk_text_focus = 1001;
+  bool swiftdesk_preserve_physical_displays = 1002;
 }
 
 message CodecAbility {
@@ -617,6 +619,8 @@ message SwiftDeskDisplayRequest {
     Resolution viewport = 2;
     // A CoreGraphics display ID, or an empty string to return to the main display.
     string physical_display = 3;
+    // Create an adaptive display alongside the host's physical displays.
+    Resolution viewport_with_physical_displays = 4;
   }
 }
 
@@ -629,6 +633,29 @@ message SwiftDeskDisplayState {
   string error = 6;
   int32 current_display = 7;
   repeated DisplayInfo displays = 8;
+}
+
+message SwiftDeskTextFocusRequest {
+  uint64 request_id = 1;
+  int32 display = 2;
+  string display_name = 3;
+}
+
+// In capture pixels relative to the named display. An absent field means there
+// is no known editable focus on that display. No editor contents are included.
+message SwiftDeskTextFocus {
+  message Rect {
+    int32 x = 1;
+    int32 y = 2;
+    int32 width = 3;
+    int32 height = 4;
+  }
+  uint64 request_id = 1;
+  int32 display = 2;
+  string display_name = 3;
+  Rect field = 4;
+  Rect caret = 5;
+  bool secure = 6;
 }
 
 message CaptureDisplays {
@@ -890,6 +917,8 @@ message Misc {
     uint64 request_cursor_data = 39;
     SwiftDeskDisplayRequest swiftdesk_display_request = 1000;
     SwiftDeskDisplayState swiftdesk_display_state = 1001;
+    SwiftDeskTextFocusRequest swiftdesk_text_focus_request = 1002;
+    SwiftDeskTextFocus swiftdesk_text_focus = 1003;
   }
   // Removed with the chat feature; kept out of reuse.
   reserved 4;

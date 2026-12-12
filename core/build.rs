@@ -9,9 +9,11 @@ fn build_mac() {
     b.flag("-std=c++17")
         .file(file)
         .file("src/platform/macos_input.mm")
+        .file("src/platform/macos_text_focus.mm")
         .compile("macos");
     println!("cargo:rerun-if-changed={}", file);
     println!("cargo:rerun-if-changed=src/platform/macos_input.mm");
+    println!("cargo:rerun-if-changed=src/platform/macos_text_focus.mm");
 }
 
 fn main() {

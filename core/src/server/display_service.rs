@@ -496,6 +496,24 @@ fn refresh_wayland_uinput_rect_if_changed() {
 
 // https://github.com/rustdesk/rustdesk/pull/8537
 static TEMP_IGNORE_DISPLAYS_CHANGED: AtomicBool = AtomicBool::new(false);
+static SUPPRESS_DISPLAY_BROADCASTS: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(0);
+
+/// Non-blocking guard that pauses periodic `PeerInfo` display broadcasts while
+/// an adaptive virtual display transition is mid-flight so clients do not see
+/// intermediate half-configured topologies before `SwiftDeskDisplayState`.
+pub struct DisplayBroadcastGuard;
+
+pub fn suppress_display_broadcasts() -> DisplayBroadcastGuard {
+    SUPPRESS_DISPLAY_BROADCASTS.fetch_add(1, Ordering::AcqRel);
+    DisplayBroadcastGuard
+}
+
+impl Drop for DisplayBroadcastGuard {
+    fn drop(&mut self) {
+        SUPPRESS_DISPLAY_BROADCASTS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 #[derive(Default)]
 struct SyncDisplaysInfo {
@@ -708,8 +726,9 @@ fn get_displays_msg() -> Option<Message> {
 
 fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
     while sp.ok() {
+        let suppressed = SUPPRESS_DISPLAY_BROADCASTS.load(Ordering::Acquire) > 0;
         sp.snapshot(|sps| {
-            if !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
+            if !suppressed && !TEMP_IGNORE_DISPLAYS_CHANGED.load(Ordering::Relaxed) {
                 if sps.has_subscribes() {
                     SYNC_DISPLAYS.lock().unwrap().is_synced = false;
                     bail!("new subscriber");
@@ -721,9 +740,11 @@ fn run(sp: EmptyExtraFieldService) -> ResultType<()> {
         #[cfg(windows)]
         crate::privacy_mode::check_privacy_mode();
 
-        if let Some(msg_out) = check_get_displays_changed_msg() {
-            sp.send(msg_out);
-            log::info!("Displays changed");
+        if !suppressed {
+            if let Some(msg_out) = check_get_displays_changed_msg() {
+                sp.send(msg_out);
+                log::info!("Displays changed");
+            }
         }
 
         #[cfg(target_os = "linux")]

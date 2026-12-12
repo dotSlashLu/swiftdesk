@@ -22,13 +22,7 @@ mod manual_update;
 mod version;
 pub use version::*;
 
-/// RustDesk wire-protocol version this core is compatible with.
-///
-/// Peers gate features (multi-UI session, cursor naming, relative mouse mode, ...) on this
-/// string, so protocol messages must carry a RustDesk-style version even though the product
-/// `VERSION` above is SwiftDesk's own 0.x number. Kept outside `version.rs` because
-/// `hbb_common::gen_version()` regenerates that file on every build.
-pub const PROTOCOL_VERSION: &str = "1.5.4";
+pub use base::PROTOCOL_VERSION;
 use common::*;
 mod auth_2fa;
 mod trusted_devices;

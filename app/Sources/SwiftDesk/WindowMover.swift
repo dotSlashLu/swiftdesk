@@ -1,15 +1,23 @@
 import AppKit
-import ApplicationServices
+@preconcurrency import ApplicationServices
 
-/// Moves regular app windows onto the adaptive virtual display while it exists,
-/// and restores them afterwards. Runs in the Swift UI process, which has a GUI
-/// run loop and the Accessibility grant; the headless core cannot drive AX.
+/// Moves regular app windows onto the adaptive virtual display when physical
+/// displays are intentionally kept active alongside it (for example simulator
+/// sessions or `SWIFTDESK_SINGLE_DISPLAY=0`), and restores them afterwards.
+///
+/// In single-display mode macOS WindowServer relocates windows automatically;
+/// touching windows via AX while `apply_viewport` is creating or isolating the
+/// virtual display contends directly with WindowServer reconfiguration and
+/// `CGDisplayStreamStart`, so we wait until core reports a settled non-isolated
+/// virtual display before moving anything.
 @MainActor
 final class WindowMover {
     static let shared = WindowMover()
 
+    private let axQueue = DispatchQueue(label: "com.swiftdesk.windowmover", qos: .utility)
     private var timer: Timer?
     private var activeDisplay: CGDirectDisplayID?
+    private var pendingStatusRefreshFor: CGDirectDisplayID?
     private var saved: [(window: AXUIElement, position: CGPoint, size: CGSize)] = []
 
     func start() {
@@ -18,47 +26,11 @@ final class WindowMover {
             Task { @MainActor in self?.tick() }
         }
         log("started; accessibility=\(AXIsProcessTrusted())")
-        if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly], kCGNullWindowID) as? [[String: Any]] {
-            for info in list where (info[kCGWindowOwnerPID as String] as? pid_t) == getpid() {
-                log("CG window \(info[kCGWindowName as String] ?? "?") bounds=\(info[kCGWindowBounds as String] ?? "?") layer=\(info[kCGWindowLayer as String] ?? "?")")
-            }
-        }
-        let system = AXUIElementCreateSystemWide()
-        var element: AXUIElement?
-        let hit = AXUIElementCopyElementAtPosition(system, 400, 300, &element)
-        if let element {
-            var role: CFTypeRef?
-            AXUIElementCopyAttributeValue(element, kAXRoleAttribute as CFString, &role)
-            log("hit test error=\(hit.rawValue) role=\(role ?? "nil" as CFTypeRef)")
-        } else {
-            log("hit test error=\(hit.rawValue) element=nil")
-        }
-        let own = AXUIElementCreateApplication(getpid())
-        var ownValue: CFTypeRef?
-        let ownError = AXUIElementCopyAttributeValue(own, kAXWindowsAttribute as CFString, &ownValue)
-        if let ownWindows = ownValue as? [AXUIElement] {
-            log("own windows error=\(ownError.rawValue) count=\(ownWindows.count)")
-            for window in ownWindows {
-                var role: CFTypeRef?
-                AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role)
-                log("own window role=\(role ?? "nil" as CFTypeRef)")
-            }
-        } else {
-            log("own windows error=\(ownError.rawValue) value=\(String(describing: ownValue))")
-        }
-        var focusedValue: CFTypeRef?
-        let focusedError = AXUIElementCopyAttributeValue(own, kAXFocusedWindowAttribute as CFString, &focusedValue)
-        if let focused = focusedValue as! AXUIElement? {
-            var role: CFTypeRef?
-            AXUIElementCopyAttributeValue(focused, kAXRoleAttribute as CFString, &role)
-            log("own focused error=\(focusedError.rawValue) role=\(role ?? "nil" as CFTypeRef)")
-        } else {
-            log("own focused error=\(focusedError.rawValue) value=nil")
-        }
     }
 
     private func tick() {
         guard let display = virtualDisplay() else {
+            pendingStatusRefreshFor = nil
             if activeDisplay != nil {
                 restore()
                 activeDisplay = nil
@@ -66,10 +38,50 @@ final class WindowMover {
             }
             return
         }
+        // When physical displays are disabled, WindowServer owns all window placement.
+        guard hasActivePhysicalDisplay() else {
+            pendingStatusRefreshFor = nil
+            return
+        }
         if activeDisplay == display { return }
+
+        // Only move windows after core has finished setting up this virtual display
+        // and explicitly kept physical displays active.
+        let status = CoreClient.shared.status
+        let settledNonIsolated = status?.virtualDisplayID == String(display) && status?.singleDisplay == false
+        guard settledNonIsolated else {
+            if pendingStatusRefreshFor != display {
+                pendingStatusRefreshFor = display
+                log("deferring move for virtual display \(display) until core reports settled non-isolated state")
+            }
+            CoreClient.shared.refreshStatus()
+            return
+        }
+
+        pendingStatusRefreshFor = nil
         restore()
         activeDisplay = display
-        move(to: CGDisplayBounds(display))
+        let bounds = CGDisplayBounds(display)
+        let ownPID = getpid()
+        let apps = NSWorkspace.shared.runningApplications.compactMap { app -> (pid_t, String)? in
+            guard app.activationPolicy == .regular,
+                  app.processIdentifier != ownPID,
+                  app.bundleIdentifier != "com.apple.finder",
+                  !(app.bundleURL?.path.contains("SwiftDesk.app") ?? false)
+            else { return nil }
+            return (app.processIdentifier, app.localizedName ?? "?")
+        }
+        axQueue.async { [weak self] in
+            let moved = Self.moveWindows(apps: apps, to: bounds)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.activeDisplay == display {
+                    self.saved = moved
+                } else {
+                    Self.restoreWindows(moved)
+                }
+            }
+        }
     }
 
     private func virtualDisplay() -> CGDirectDisplayID? {
@@ -80,28 +92,33 @@ final class WindowMover {
         return displays.first { CGDisplayVendorNumber($0) == 0x5244 }
     }
 
-    private func move(to bounds: CGRect) {
-        guard AXIsProcessTrusted() else {
-            log("accessibility permission missing")
-            return
-        }
-        guard bounds.width > 2, bounds.height > 2 else { return }
-        var placed = 0
-        for app in NSWorkspace.shared.runningApplications {
-            guard app.activationPolicy == .regular,
-                  app.processIdentifier != getpid(),
-                  app.bundleIdentifier != "com.apple.finder",
-                  !(app.bundleURL?.path.contains("SwiftDesk.app") ?? false)
-            else { continue }
+    private func hasActivePhysicalDisplay() -> Bool {
+        var count: UInt32 = 0
+        guard CGGetActiveDisplayList(0, nil, &count) == .success, count > 0 else { return false }
+        var displays = [CGDirectDisplayID](repeating: 0, count: Int(count))
+        guard CGGetActiveDisplayList(count, &displays, &count) == .success else { return false }
+        return displays.contains { CGDisplayVendorNumber($0) != 0x5244 }
+    }
 
-            let appElement = AXUIElementCreateApplication(app.processIdentifier)
+    private nonisolated static func moveWindows(
+        apps: [(pid_t, String)],
+        to bounds: CGRect
+    ) -> [(window: AXUIElement, position: CGPoint, size: CGSize)] {
+        guard AXIsProcessTrusted() else {
+            writeLog("accessibility permission missing")
+            return []
+        }
+        guard bounds.width > 2, bounds.height > 2 else { return [] }
+        var collected: [(window: AXUIElement, position: CGPoint, size: CGSize)] = []
+        var placed = 0
+        for (pid, name) in apps {
+            let appElement = AXUIElementCreateApplication(pid)
             var value: CFTypeRef?
             let windowsError = AXUIElementCopyAttributeValue(appElement, kAXWindowsAttribute as CFString, &value)
             guard windowsError == .success, let windows = value as? [AXUIElement] else {
-                log("AX windows error \(windowsError.rawValue) for \(app.localizedName ?? "?")")
+                writeLog("AX windows error \(windowsError.rawValue) for \(name)")
                 continue
             }
-            log("\(app.localizedName ?? "?") windows=\(windows.count)")
             for window in windows {
                 if placed >= 24 { break }
                 var minimized: CFTypeRef?
@@ -109,9 +126,6 @@ final class WindowMover {
                    let flag = minimized as? Bool, flag {
                     continue
                 }
-                var role: CFTypeRef?
-                AXUIElementCopyAttributeValue(window, kAXRoleAttribute as CFString, &role)
-                log("\(app.localizedName ?? "?") role=\(role ?? "nil" as CFTypeRef)")
                 var positionValue: CFTypeRef?
                 var sizeValue: CFTypeRef?
                 let positionError = AXUIElementCopyAttributeValue(window, kAXPositionAttribute as CFString, &positionValue)
@@ -120,7 +134,6 @@ final class WindowMover {
                       let positionAX = positionValue as! AXValue?,
                       let sizeAX = sizeValue as! AXValue?
                 else {
-                    log("AX pos/size error \(positionError.rawValue)/\(sizeError.rawValue) for \(app.localizedName ?? "?")")
                     continue
                 }
                 var position = CGPoint.zero
@@ -135,7 +148,7 @@ final class WindowMover {
                     continue
                 }
 
-                saved.append((window, position, size))
+                collected.append((window, position, size))
                 let margin: CGFloat = 24
                 let cascade = CGFloat(placed % 8) * 28
                 let maxWidth = max(200, bounds.width - margin * 2 - cascade)
@@ -153,11 +166,21 @@ final class WindowMover {
                 placed += 1
             }
         }
-        log("moved \(placed) window(s) to \(bounds)")
+        writeLog("moved \(placed) window(s) to \(bounds)")
+        return collected
     }
 
     private func restore() {
-        for item in saved {
+        let items = saved
+        saved.removeAll()
+        guard !items.isEmpty else { return }
+        axQueue.async {
+            Self.restoreWindows(items)
+        }
+    }
+
+    private nonisolated static func restoreWindows(_ items: [(window: AXUIElement, position: CGPoint, size: CGSize)]) {
+        for item in items {
             var position = item.position
             var size = item.size
             if let axPosition = AXValueCreate(.cgPoint, &position) {
@@ -167,10 +190,13 @@ final class WindowMover {
                 AXUIElementSetAttributeValue(item.window, kAXSizeAttribute as CFString, axSize)
             }
         }
-        saved.removeAll()
     }
 
     private func log(_ message: String) {
+        Self.writeLog(message)
+    }
+
+    private nonisolated static func writeLog(_ message: String) {
         let line = "\(Date()) WindowMover: \(message)\n"
         let url = URL(fileURLWithPath: "/tmp/swiftdesk-windowmover.log")
         if let handle = try? FileHandle(forWritingTo: url) {

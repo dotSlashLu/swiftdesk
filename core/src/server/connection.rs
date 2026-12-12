@@ -423,6 +423,8 @@ pub struct Connection<'a> {
     retina: Retina,
     #[cfg(target_os = "macos")]
     adaptive: AdaptiveMonitor,
+    #[cfg(target_os = "macos")]
+    last_text_focus_request: Option<Instant>,
     follow_remote_cursor: bool,
     follow_remote_window: bool,
     multi_ui_session: bool,
@@ -651,6 +653,8 @@ impl Connection<'_> {
             retina: Retina::default(),
             #[cfg(target_os = "macos")]
             adaptive: AdaptiveMonitor::default(),
+            #[cfg(target_os = "macos")]
+            last_text_focus_request: None,
             tx_from_authed,
             printer_data: Vec::new(),
             tx_post_seq,
@@ -1117,6 +1121,12 @@ impl Connection<'_> {
                                     conn.send_close_reason_no_retry("").await;
                                     conn.on_close("stop service", false).await;
                                     break;
+                                }
+                                #[cfg(target_os = "macos")]
+                                Some(misc::Union::SwiftdeskTextFocus(focus)) => {
+                                    if !conn.can_report_text_focus(focus.display, &focus.display_name) {
+                                        continue;
+                                    }
                                 }
                                 _ => {},
                             }
@@ -2134,6 +2144,8 @@ impl Connection<'_> {
         pi.features = Some(Features {
             privacy_mode: privacy_mode::is_privacy_mode_supported(),
             swiftdesk_adaptive_display: cfg!(target_os = "macos") && self.is_authed_remote_conn(),
+            swiftdesk_text_focus: cfg!(target_os = "macos") && self.is_authed_remote_conn(),
+            swiftdesk_preserve_physical_displays: cfg!(target_os = "macos") && self.is_authed_remote_conn(),
             ..Default::default()
         })
         .into();
@@ -4113,11 +4125,15 @@ impl Connection<'_> {
                     // monitors; only macOS can create such a display.
                     #[cfg(target_os = "macos")]
                     Some(misc::Union::ChangeDisplayResolution(dr)) if dr.display < 0 => {
-                        self.use_adaptive_display(0, dr.resolution.width, dr.resolution.height).await;
+                        self.use_adaptive_display(0, dr.resolution.width, dr.resolution.height, false).await;
                     }
                     #[cfg(target_os = "macos")]
                     Some(misc::Union::SwiftdeskDisplayRequest(request)) => {
                         self.handle_adaptive_request(request).await;
+                    }
+                    #[cfg(target_os = "macos")]
+                    Some(misc::Union::SwiftdeskTextFocusRequest(request)) => {
+                        self.request_text_focus(request);
                     }
                     #[cfg(not(any(target_os = "android", target_os = "ios")))]
                     Some(misc::Union::ChangeDisplayResolution(dr)) => {
@@ -4706,7 +4722,7 @@ impl Connection<'_> {
         if adaptive_display::reserve(conn_id).is_err() {
             return adaptive_display::current_id();
         }
-        match tokio::task::spawn_blocking(move || adaptive_display::apply_viewport(conn_id, (1024, 640))).await {
+        match tokio::task::spawn_blocking(move || adaptive_display::apply_viewport(conn_id, (1024, 640), false)).await {
             Ok(Ok(display)) => Some(display.id),
             result => {
                 log::warn!("Unable to prepare an adaptive display for the locked Mac: {result:?}");
@@ -4760,6 +4776,40 @@ impl Connection<'_> {
             bail!("Display {id} is missing from the current layout");
         }
         self.select_monitor(&displays, idx, using_virtual).await
+    }
+
+    #[cfg(target_os = "macos")]
+    fn can_report_text_focus(&self, display: i32, name: &str) -> bool {
+        self.is_authed_remote_conn()
+            && self.peer_keyboard_enabled()
+            && !adaptive_display::screen_locked()
+            && display == self.display_idx as i32
+            && self.matches_selected_monitor(display, name)
+    }
+
+    #[cfg(target_os = "macos")]
+    fn request_text_focus(&mut self, request: SwiftDeskTextFocusRequest) {
+        use crate::platform::macos::text_focus;
+
+        if !self.can_report_text_focus(request.display, &request.display_name)
+            || self.last_text_focus_request.is_some_and(|last| last.elapsed() < Duration::from_millis(90))
+        {
+            return;
+        }
+        let Some(display) = self.retina.displays.get(self.display_idx).cloned()
+            .or_else(|| display_service::get_display_info(self.display_idx)) else { return; };
+        if display.name != request.display_name { return; }
+        let (Some(tx), Ok(permit)) = (self.inner.tx.clone(), text_focus::AX_QUERY.try_acquire()) else { return; };
+        self.last_text_focus_request = Some(Instant::now());
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            let focus = text_focus::snapshot(request.request_id, request.display, display);
+            let mut misc = Misc::new();
+            misc.set_swiftdesk_text_focus(focus);
+            let mut message = Message::new();
+            message.set_misc(misc);
+            let _ = tx.send((Instant::now(), Arc::new(message)));
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -4818,7 +4868,10 @@ impl Connection<'_> {
         use swift_desk_display_request::Target;
         match request.target {
             Some(Target::Viewport(size)) => {
-                self.use_adaptive_display(request.request_id, size.width, size.height).await;
+                self.use_adaptive_display(request.request_id, size.width, size.height, false).await;
+            }
+            Some(Target::ViewportWithPhysicalDisplays(size)) => {
+                self.use_adaptive_display(request.request_id, size.width, size.height, true).await;
             }
             Some(Target::PhysicalDisplay(name)) => {
                 self.request_physical_display(request.request_id, name).await;
@@ -4828,7 +4881,13 @@ impl Connection<'_> {
     }
 
     #[cfg(target_os = "macos")]
-    async fn use_adaptive_display(&mut self, request_id: u64, width: i32, height: i32) {
+    async fn use_adaptive_display(
+        &mut self,
+        request_id: u64,
+        width: i32,
+        height: i32,
+        preserve_physical_displays: bool,
+    ) {
         log::info!(
             "Adaptive display request connection={} request={request_id} viewport={width}x{height}",
             self.inner.id()
@@ -4839,19 +4898,28 @@ impl Connection<'_> {
         }
         self.adaptive.pending = None;
         match adaptive_display::viewport_size(width, height) {
-            Ok(size) => self.apply_adaptive_viewport(request_id, size).await,
+            Ok(size) => self.apply_adaptive_viewport(request_id, size, preserve_physical_displays).await,
             Err(err) => self.send_adaptive_state(request_id, err.to_string()).await,
         }
     }
 
     #[cfg(target_os = "macos")]
-    async fn apply_adaptive_viewport(&mut self, request_id: u64, size: (u32, u32)) {
+    async fn apply_adaptive_viewport(
+        &mut self,
+        request_id: u64,
+        size: (u32, u32),
+        preserve_physical_displays: bool,
+    ) {
+        let started = Instant::now();
+        let _broadcast_guard = display_service::suppress_display_broadcasts();
         let result = async {
             let conn_id = self.inner.id();
             adaptive_display::reserve(conn_id)?;
-            let display = tokio::task::spawn_blocking(move || adaptive_display::apply_viewport(conn_id, size)).await??;
+            let display = tokio::task::spawn_blocking(move || {
+                adaptive_display::apply_viewport(conn_id, size, preserve_physical_displays)
+            }).await??;
             if display.deferred {
-                self.adaptive.pending = Some((request_id, size));
+                self.adaptive.pending = Some((request_id, size, preserve_physical_displays));
             }
             if let Err(err) = self.select_monitor_by_id(display.id, true).await {
                 self.adaptive.pending = None;
@@ -4864,11 +4932,18 @@ impl Connection<'_> {
         if !error.is_empty() && adaptive_display::current_id().is_none() {
             adaptive_display::release(self.inner.id());
         }
+        log::info!(
+            "Adaptive display request finished connection={} request={request_id} size={size:?} preserve_physical={preserve_physical_displays} elapsed_ms={} ok={} error={error:?}",
+            self.inner.id(),
+            started.elapsed().as_millis(),
+            error.is_empty()
+        );
         self.send_adaptive_state(request_id, error).await;
     }
 
     #[cfg(target_os = "macos")]
     async fn request_physical_display(&mut self, request_id: u64, name: String) {
+        let started = Instant::now();
         if !self.is_authed_remote_conn()
             || (adaptive_display::is_owner(self.inner.id()) && !self.peer_keyboard_enabled()) {
             self.send_adaptive_state(request_id, "Display changes require remote desktop input permission".into()).await;
@@ -4876,6 +4951,7 @@ impl Connection<'_> {
         }
         // A new selection supersedes a resize deferred at the lock screen.
         self.adaptive.pending = None;
+        let _broadcast_guard = display_service::suppress_display_broadcasts();
         let result = async {
             let id = if name.is_empty() {
                 None
@@ -4890,6 +4966,12 @@ impl Connection<'_> {
             self.select_monitor_by_id(physical_id, false).await
         }.await;
         let error = result.err().map(|err: hbb_common::anyhow::Error| err.to_string()).unwrap_or_default();
+        log::info!(
+            "Physical display request finished connection={} request={request_id} target={name:?} elapsed_ms={} ok={} error={error:?}",
+            self.inner.id(),
+            started.elapsed().as_millis(),
+            error.is_empty()
+        );
         self.send_adaptive_state(request_id, error).await;
     }
 
@@ -4905,13 +4987,13 @@ impl Connection<'_> {
         if owner && !self.can_manage_adaptive_display() {
             adaptive_display::release(conn_id);
         }
-        if let Some((request_id, size)) = self.adaptive.pending {
+        if let Some((request_id, size, preserve_physical_displays)) = self.adaptive.pending {
             if !owner || !self.can_manage_adaptive_display() {
                 self.adaptive.pending = None;
                 self.send_adaptive_state(request_id, "The display request was cancelled".into()).await;
             } else if !locked {
                 self.adaptive.pending = None;
-                self.apply_adaptive_viewport(request_id, size).await;
+                self.apply_adaptive_viewport(request_id, size, preserve_physical_displays).await;
             }
         }
         let virtual_id = adaptive_display::current_id();
@@ -6272,6 +6354,7 @@ impl Connection<'_> {
             Some(misc::Union::ChangeResolution(_)) => "misc.change_resolution",
             Some(misc::Union::ChangeDisplayResolution(_)) => "misc.change_display_resolution",
             Some(misc::Union::SwiftdeskDisplayRequest(_)) => "misc.swiftdesk_display_request",
+            Some(misc::Union::SwiftdeskTextFocusRequest(_)) => "misc.swiftdesk_text_focus_request",
             Some(misc::Union::MessageQuery(_)) => "misc.message_query",
             Some(misc::Union::FollowCurrentDisplay(_)) => "misc.follow_current_display",
             Some(misc::Union::SwitchSidesRequest(_)) => "misc.switch_sides_request",
@@ -6772,7 +6855,7 @@ extern "C" fn connection_shutdown_hook() {
 struct AdaptiveMonitor {
     target: Option<String>,
     using_virtual: bool,
-    pending: Option<(u64, (u32, u32))>,
+    pending: Option<(u64, (u32, u32), bool)>,
     last_state: Option<SwiftDeskDisplayState>,
 }
 

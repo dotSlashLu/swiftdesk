@@ -3,6 +3,7 @@
 // https://github.com/rust-windowing/winit
 
 pub mod adaptive_display;
+pub(crate) mod text_focus;
 mod update_temp;
 mod verified_dmg;
 
@@ -133,6 +134,7 @@ extern "C" {
     fn majorVersion() -> u32;
     fn MacGetMode(display: u32, width: *mut u32, height: *mut u32) -> BOOL;
     fn MacSetMode(display: u32, width: u32, height: u32, tryHiDPI: bool) -> BOOL;
+    fn MacConfigureBackgroundProcess() -> bool;
     fn CGWarpMouseCursorPosition(newCursorPosition: CGPoint) -> CGError;
     fn CGAssociateMouseAndMouseCursorPosition(connected: BooleanT) -> CGError;
 }
@@ -1952,6 +1954,14 @@ pub fn get_double_click_time() -> u32 {
 pub fn hide_dock() {
     unsafe {
         NSApp().setActivationPolicy_(NSApplicationActivationPolicyAccessory);
+    }
+}
+
+pub fn configure_background_process() {
+    if unsafe { !MacConfigureBackgroundProcess() } {
+        hbb_common::log::warn!(
+            "Failed to configure macOS background activation policy for core process"
+        );
     }
 }
 
