@@ -1,9 +1,8 @@
 # SwiftDesk
 
-SwiftDesk is a macOS-only remote desktop client with a native SwiftUI front end, built on a
-trimmed RustDesk core. The goal is a better Mac experience than the cross-platform Flutter
-client, starting with a remote viewer that matches the client's screen instead of letterboxing
-it.
+SwiftDesk is a native remote desktop app built on a trimmed RustDesk core. The macOS app
+hosts and views remote sessions and can resize a virtual display to fit the viewer. The
+[iPhone and iPad preview](mobile/README.md) connects to a Mac over Direct IP.
 
 ## Architecture
 
@@ -11,22 +10,21 @@ it.
 - `core/` — Rust core derived from RustDesk. It serves the host side and runs remote sessions,
   and exposes a local JSON + video-frame protocol over
   `~/Library/Application Support/SwiftDesk/core.sock`.
+- `mobile/` — SwiftUI and UIKit viewer for iPhone and iPad. It links a standalone Rust client
+  in `core/libs/mobile_client/` for the wire protocol and VP9 decoding.
 
 ## Scope
-
-The core keeps only what macOS needs:
 
 - macOS screen capture, input, clipboard, audio and file transfer.
 - The macOS `CGVirtualDisplay` path: a controller asks for a display sized to its content area,
   and the host creates one, so the remote image matches the viewer's aspect ratio.
 - Remote session, port forwarding and camera paths used by the RustDesk protocol.
 
-Everything outside that scope has been removed rather than left behind `cfg` gates:
+### Removed RustDesk components
 
-- Windows, Linux, Android and iOS platform code and services.
+- Windows, Linux, Android and iOS host platform code and services.
 - Flutter, Sciter and the plugin/UI bridge layers.
-- Whiteboard, text chat and the remote terminal feature (their protocol fields stay reserved so
-  older peers are ignored safely).
+- Whiteboard, text chat and the remote terminal. Their protocol fields stay reserved.
 
 ## Build
 

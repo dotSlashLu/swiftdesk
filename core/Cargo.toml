@@ -103,7 +103,7 @@ docopt = "1.1"
 tokio = { version = "1.44", features = ["test-util"] }
 
 [workspace]
-members = ["libs/scrap", "libs/hbb_common", "libs/base", "libs/enigo", "libs/clipboard"]
+members = ["libs/scrap", "libs/hbb_common", "libs/base", "libs/enigo", "libs/clipboard", "libs/mobile_client"]
 resolver = "2"
 
 [patch.crates-io]
@@ -121,3 +121,9 @@ rpath = true
 
 [profile.dev]
 debug = 1
+
+[profile.mobile]
+inherits = "release"
+lto = "thin"
+codegen-units = 8
+strip = "debuginfo"

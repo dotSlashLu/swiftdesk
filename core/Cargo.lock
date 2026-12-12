@@ -6394,6 +6394,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "swiftdesk-mobile-client"
+version = "0.1.0"
+dependencies = [
+ "base",
+ "cc",
+ "hbb_common",
+ "serde_json 1.0.118",
+]
+
+[[package]]
 name = "syn"
 version = "0.15.44"
 source = "registry+https://github.com/rust-lang/crates.io-index"
