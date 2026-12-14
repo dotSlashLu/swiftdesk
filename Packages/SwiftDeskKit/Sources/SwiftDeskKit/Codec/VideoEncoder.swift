@@ -62,6 +62,7 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
     private let lock = NSLock()
     private var session: VTCompressionSession?
     private var config: Configuration
+    private var qualityReduction = 0.0
     private var frameCounter: UInt64 = 0
     private var forceNextKeyframe = true
     private let onPacket: @Sendable (VideoPacket) -> Void
@@ -100,10 +101,14 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
         lock.lock()
         config.bitrateBps = clamped
         forceNextKeyframe = true
-        let current = session
+        if let session { applyRateControl(to: session) }
         lock.unlock()
-        if let current {
-            Self.applyRateControl(to: current, bitrateBps: clamped)
+    }
+
+    func setQualityReduction(_ reduction: Double) {
+        lock.withLock {
+            qualityReduction = reduction
+            if let session { applyRateControl(to: session) }
         }
     }
 
@@ -145,7 +150,7 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
             config.width = width
             config.height = height
             forceNextKeyframe = true
-            try recreateSessionLocked()
+            do { try recreateSessionLocked() } catch { lock.unlock(); throw error }
         }
         guard let currentSession = session else {
             lock.unlock()
@@ -226,7 +231,7 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: config.fps as CFNumber)
-        Self.applyRateControl(to: newSession, bitrateBps: config.bitrateBps)
+        applyRateControl(to: newSession)
         // Reliable QUIC / WSS transports never drop packets, so avoid redundant 4s periodic
         // keyframes that waste WAN bandwidth and cause periodic spikes.
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (config.fps * 60) as CFNumber)
@@ -246,7 +251,7 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
     /// producing razor-sharp 36–46 dB desktop text while using minimal bandwidth on idle/scrolled frames.
     static func qualityFactor(forBitrateBps bps: Int) -> Double {
         switch bps {
-        case ..<4_000_000:
+        case ...4_000_000:
             return 0.58 // Low / WAN saver (~37 dB text, tiny scrolled P-frames)
         case ..<14_000_000:
             return 0.72 // Balanced (~43 dB razor-sharp text)
@@ -255,8 +260,8 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
         }
     }
 
-    private static func applyRateControl(to session: VTCompressionSession, bitrateBps: Int) {
-        let quality = qualityFactor(forBitrateBps: bitrateBps)
+    private func applyRateControl(to session: VTCompressionSession) {
+        let quality = max(0.22, Self.qualityFactor(forBitrateBps: config.bitrateBps) - qualityReduction)
         VTSessionSetProperty(session, key: kVTCompressionPropertyKey_Quality, value: quality as CFNumber)
     }
 

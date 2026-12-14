@@ -190,6 +190,7 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var cursorMonitor: CursorMonitor?
     #endif
     private var isAuthenticated = false
+    private let rate = AdaptiveVideoRate()
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoSendQueue = AsyncPacketSender<VideoPacket>(capacity: 4)
@@ -376,6 +377,8 @@ private final class ActivePeerSession: @unchecked Sendable {
 
     private func handleControlMessage(_ message: ControlMessage, on channel: QUICStreamChannel) async throws {
         switch message {
+        case .pong(let timestamp):
+            rate.pong(timestamp)
         case .ping(let ts):
             let task = Task<Void, Never> {
                 try? await channel.sendControl(.pong(timestampMicros: ts))
@@ -399,16 +402,7 @@ private final class ActivePeerSession: @unchecked Sendable {
             config.frameSource.reemitLastFrame()
 
         case .updateFPS(let fps):
-            let clamped = max(15, min(fps, 120))
-            let enc = lock.withLock { () -> HardwareVideoEncoder? in
-                negotiated.targetFPS = clamped
-                return videoEncoder
-            }
-            enc?.updateFPS(clamped)
-            let task = Task<Void, Never> { [weak self] in
-                await self?.config.frameSource.updateTargetFPS(clamped)
-            }
-            trackTask(task)
+            displayRequests.continuation.yield(.updateFPS(fps: rate.setFPS(fps)))
 
         case .viewportResize, .selectDisplay:
             displayRequests.continuation.yield(message)
@@ -436,9 +430,21 @@ private final class ActivePeerSession: @unchecked Sendable {
         await startMediaPipeline(preferences: prefs)
 
         // Pump encoded VideoPackets out onto the QUIC video stream.
+        var nextIndex: UInt64? = 0
         for await packet in videoSendQueue.stream {
+            if !packet.isKeyframe && nextIndex != packet.frameIndex {
+                if nextIndex != nil {
+                    nextIndex = nil
+                    self.lock.withLock { self.videoEncoder }?.requestKeyframe()
+                    self.config.frameSource.reemitLastFrame()
+                }
+                continue
+            }
+            nextIndex = packet.frameIndex &+ 1
             do {
+                let start = DispatchTime.now().uptimeNanoseconds
                 try await channel.sendVideo(packet)
+                rate.recordSend(since: start)
             } catch {
                 break
             }
@@ -474,17 +480,21 @@ private final class ActivePeerSession: @unchecked Sendable {
         let initialScale = UInt16(((initial?.scaleFactor ?? 2.0) * 100.0).rounded())
 
         do {
+            let fps = rate.setFPS(preferences.targetFPS)
             let encoder = try HardwareVideoEncoder(
                 configuration: HardwareVideoEncoder.Configuration(
                     codec: preferences.preferredCodec,
                     width: initialWidth,
                     height: initialHeight,
                     scaleFactorPercent: initialScale,
-                    fps: preferences.targetFPS,
+                    fps: fps,
                     bitrateBps: preferences.initialBitrateBps
                 )
             ) { [weak self] packet in
-                self?.videoSendQueue.enqueue(packet, keepIfKeyframe: packet.isKeyframe)
+                guard let self else { return }
+                if !self.videoSendQueue.enqueue(packet) {
+                    self.rate.recordDrop()
+                }
             }
 
             let aEncoder = preferences.audioEnabled ? (try? AudioToolboxEncoder()) : nil
@@ -496,7 +506,7 @@ private final class ActivePeerSession: @unchecked Sendable {
 
             try await config.frameSource.start(
                 displayID: initial?.id,
-                targetFPS: preferences.targetFPS,
+                targetFPS: fps,
                 audioEnabled: preferences.audioEnabled,
                 onVideoFrame: { [weak self] pixelBuffer, pts, _ in
                     guard let self else { return }
@@ -512,7 +522,7 @@ private final class ActivePeerSession: @unchecked Sendable {
                     self.lock.unlock()
                     if let packet = try? activeAudio?.encode(pcmFloatInterleaved: pcm, presentationTimeMicros: ptsMicros),
                        !packet.payload.isEmpty {
-                        self.audioSendQueue.enqueue(packet, keepIfKeyframe: false)
+                        self.audioSendQueue.enqueue(packet)
                     }
                 }
             )
@@ -525,6 +535,15 @@ private final class ActivePeerSession: @unchecked Sendable {
             #endif
             trackTask(Task { [weak self] in
                 await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
+                    guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
+                    try await channel.sendControl(message)
+                }
+            })
+            let feedback = rate
+            trackTask(Task { [weak self] in
+                await feedback.monitor(encoder: encoder, updateFPS: { fps in
+                    requests.continuation.yield(.updateFPS(fps: fps))
+                }) { [weak self] message in
                     guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
                     try await channel.sendControl(message)
                 }
@@ -547,6 +566,10 @@ private func processDisplayRequests(
         guard !Task.isCancelled else { return }
         var ack: ViewportResizeAck?
         switch message {
+        case .updateFPS(let fps):
+            encoder.updateFPS(fps)
+            await source.updateTargetFPS(fps)
+            continue
         case .viewportResize(let request):
             ack = await source.resizeViewport(request)
         case .selectDisplay(let id):
@@ -567,14 +590,12 @@ private func processDisplayRequests(
 /// so interactive remote desktop sessions stay snappy rather than building latency buffers.
 private final class AsyncPacketSender<Element: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private let capacity: Int
     private var continuation: AsyncStream<Element>.Continuation?
-    private var pendingCount = 0
+
 
     let stream: AsyncStream<Element>
 
     init(capacity: Int) {
-        self.capacity = max(1, capacity)
         var captured: AsyncStream<Element>.Continuation?
         self.stream = AsyncStream<Element>(bufferingPolicy: .bufferingNewest(max(1, capacity))) { cont in
             captured = cont
@@ -582,11 +603,13 @@ private final class AsyncPacketSender<Element: Sendable>: @unchecked Sendable {
         self.continuation = captured
     }
 
-    func enqueue(_ element: Element, keepIfKeyframe: Bool) {
+    @discardableResult
+    func enqueue(_ element: Element) -> Bool {
         lock.lock()
         let cont = continuation
         lock.unlock()
-        _ = cont?.yield(element)
+        if case .dropped = cont?.yield(element) { return false }
+        return true
     }
 
     func finish() {
@@ -613,6 +636,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     #if os(macOS)
     private var cursorMonitor: CursorMonitor?
     #endif
+    private let rate = AdaptiveVideoRate()
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoQueue = AsyncPacketSender<VideoPacket>(capacity: 3)
@@ -754,10 +778,22 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
 
             let videoPump = Task<Void, Never> { [weak self] in
                 guard let self else { return }
+                var nextIndex: UInt64? = 0
                 for await packet in self.videoQueue.stream {
+                    if !packet.isKeyframe && nextIndex != packet.frameIndex {
+                        if nextIndex != nil {
+                            nextIndex = nil
+                            self.lock.withLock { self.videoEncoder }?.requestKeyframe()
+                            self.config.frameSource.reemitLastFrame()
+                        }
+                        continue
+                    }
+                    nextIndex = packet.frameIndex &+ 1
                     let encoded = WireCodec.encodeVideo(packet)
                     do {
+                        let start = DispatchTime.now().uptimeNanoseconds
                         try await self.tunnel.send(kind: .video, payload: encoded)
+                        self.rate.recordSend(since: start)
                     } catch {
                         break
                     }
@@ -805,6 +841,8 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
 
     private func handleControlMessage(_ message: ControlMessage) async throws {
         switch message {
+        case .pong(let timestamp):
+            rate.pong(timestamp)
         case .ping(let ts):
             // Never block the incoming control reader loop on outbound pong writes so
             // mouse/keyboard input stays responsive even during heavy video keyframes.
@@ -823,16 +861,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             lock.withLock { videoEncoder }?.updateBitrate(bps)
             config.frameSource.reemitLastFrame()
         case .updateFPS(let fps):
-            let clamped = max(15, min(fps, 120))
-            let enc = lock.withLock { () -> HardwareVideoEncoder? in
-                negotiated.targetFPS = clamped
-                return videoEncoder
-            }
-            enc?.updateFPS(clamped)
-            let task = Task<Void, Never> { [weak self] in
-                await self?.config.frameSource.updateTargetFPS(clamped)
-            }
-            trackTask(task)
+            displayRequests.continuation.yield(.updateFPS(fps: rate.setFPS(fps)))
         case .viewportResize, .selectDisplay:
             displayRequests.continuation.yield(message)
 
@@ -850,17 +879,21 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         let initialScale = UInt16(((initial?.scaleFactor ?? 2.0) * 100.0).rounded())
 
         do {
+            let fps = rate.setFPS(preferences.targetFPS)
             let encoder = try HardwareVideoEncoder(
                 configuration: HardwareVideoEncoder.Configuration(
                     codec: preferences.preferredCodec,
                     width: initialWidth,
                     height: initialHeight,
                     scaleFactorPercent: initialScale,
-                    fps: preferences.targetFPS,
+                    fps: fps,
                     bitrateBps: preferences.initialBitrateBps
                 )
             ) { [weak self] packet in
-                self?.videoQueue.enqueue(packet, keepIfKeyframe: packet.isKeyframe)
+                guard let self else { return }
+                if !self.videoQueue.enqueue(packet) {
+                    self.rate.recordDrop()
+                }
             }
             let aEncoder = preferences.audioEnabled ? (try? AudioToolboxEncoder()) : nil
 
@@ -871,7 +904,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
 
             try await config.frameSource.start(
                 displayID: initial?.id,
-                targetFPS: preferences.targetFPS,
+                targetFPS: fps,
                 audioEnabled: preferences.audioEnabled,
                 onVideoFrame: { [weak self] pixelBuffer, pts, _ in
                     guard let self else { return }
@@ -881,7 +914,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
                     guard let self else { return }
                     if let packet = try? self.lock.withLock({ self.audioEncoder })?.encode(pcmFloatInterleaved: pcm, presentationTimeMicros: ptsMicros),
                        !packet.payload.isEmpty {
-                        self.audioQueue.enqueue(packet, keepIfKeyframe: false)
+                        self.audioQueue.enqueue(packet)
                     }
                 }
             )
@@ -894,6 +927,14 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             #endif
             trackTask(Task { [weak self] in
                 await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
+                    try await self?.sendControl(message)
+                }
+            })
+            let feedback = rate
+            trackTask(Task { [weak self] in
+                await feedback.monitor(encoder: encoder, updateFPS: { fps in
+                    requests.continuation.yield(.updateFPS(fps: fps))
+                }) { [weak self] message in
                     try await self?.sendControl(message)
                 }
             })

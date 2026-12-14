@@ -139,6 +139,7 @@ private final class SerialEncryptedSender: @unchecked Sendable {
     private var controlQueue: [QueuedItem] = []
     private var audioQueue: [QueuedItem] = []
     private var videoQueue: [QueuedItem] = []
+    private var bulkQueue: [QueuedItem] = []
     private var isDraining = false
     private var closed = false
     private var counter: UInt64 = 1
@@ -161,7 +162,9 @@ private final class SerialEncryptedSender: @unchecked Sendable {
                     controlQueue.append(item)
                 case .audio:
                     audioQueue.append(item)
-                case .video, .bulk:
+                case .bulk:
+                    bulkQueue.append(item)
+                case .video:
                     videoQueue.append(item)
                 }
                 if isDraining {
@@ -182,10 +185,11 @@ private final class SerialEncryptedSender: @unchecked Sendable {
     func markClosed() {
         let pending: [QueuedItem] = lock.withLock {
             closed = true
-            let all = controlQueue + audioQueue + videoQueue
+            let all = controlQueue + audioQueue + videoQueue + bulkQueue
             controlQueue.removeAll()
             audioQueue.removeAll()
             videoQueue.removeAll()
+            bulkQueue.removeAll()
             return all
         }
         for item in pending {
@@ -207,6 +211,8 @@ private final class SerialEncryptedSender: @unchecked Sendable {
                     item = audioQueue.removeFirst()
                 } else if !videoQueue.isEmpty {
                     item = videoQueue.removeFirst()
+                } else if !bulkQueue.isEmpty {
+                    item = bulkQueue.removeFirst()
                 } else {
                     isDraining = false
                     return nil

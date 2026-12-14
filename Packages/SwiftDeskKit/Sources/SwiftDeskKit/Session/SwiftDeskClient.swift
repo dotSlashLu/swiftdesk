@@ -472,6 +472,10 @@ public final class SwiftDeskClient: @unchecked Sendable {
     /// Returns true if the session should terminate cleanly.
     private func handleControlMessage(_ message: ControlMessage) -> Bool {
         switch message {
+        case .ping(let ts):
+            Task { [weak self] in try? await self?.sendControlMessage(.pong(timestampMicros: ts)) }
+            return false
+
         case .pong(let ts):
             let cont = lock.withLock { pendingPingContinuations.removeValue(forKey: ts) }
             cont?.resume(returning: ts)
