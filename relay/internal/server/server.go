@@ -542,6 +542,9 @@ func newRateLimiter(bytesPerSec int64) *rateLimiter {
 }
 
 func (l *rateLimiter) Wait(ctx context.Context, n int64) error {
+	// A large keyframe may exceed the bucket capacity. Charge in increments
+	// while forwarding the encrypted WebSocket message intact.
+	remaining := float64(n)
 	for {
 		l.mu.Lock()
 		now := time.Now()
@@ -551,12 +554,14 @@ func (l *rateLimiter) Wait(ctx context.Context, n int64) error {
 		if l.tokens > l.burst {
 			l.tokens = l.burst
 		}
-		if l.tokens >= float64(n) {
-			l.tokens -= float64(n)
+		paid := min(l.tokens, remaining)
+		l.tokens -= paid
+		remaining -= paid
+		if remaining <= 0 {
 			l.mu.Unlock()
 			return nil
 		}
-		deficit := float64(n) - l.tokens
+		deficit := min(l.burst, remaining)
 		waitDur := time.Duration(deficit / l.bytesPerSec * float64(time.Second))
 		if waitDur < time.Millisecond {
 			waitDur = time.Millisecond

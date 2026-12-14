@@ -54,7 +54,7 @@ final class RelayEndToEndTests: XCTestCase {
         let relayToken = "e2e-pan1c-secret-token"
         let relayProc = Process()
         relayProc.executableURL = relayBin
-        relayProc.arguments = ["-listen", "127.0.0.1:\(relayPort)", "-auth-token", relayToken]
+        relayProc.arguments = ["-listen", "127.0.0.1:\(relayPort)", "-auth-token", relayToken, "-max-mbps", "8"]
         try relayProc.run()
         defer {
             relayProc.terminate()
