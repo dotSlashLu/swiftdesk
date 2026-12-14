@@ -1,6 +1,8 @@
 // Copyright 2026 SwiftDesk Contributors
 // Licensed under the Apache License, Version 2.0
 
+import CoreMedia
+import CoreVideo
 import Foundation
 import XCTest
 @testable import SwiftDeskKit
@@ -55,6 +57,7 @@ final class EndToEndSessionTests: XCTestCase {
 
         let initialFrameExp = expectation(description: "Received initial 640x360 HEVC frames")
         let resizedFrameExp = expectation(description: "Received resized 960x540 HEVC frames")
+        let layoutExp = expectation(description: "Updated display list")
         let audioExp = expectation(description: "Received decoded AAC-ELD audio")
 
         let client = SwiftDeskClient(
@@ -97,6 +100,9 @@ final class EndToEndSessionTests: XCTestCase {
                 if count == 2 {
                     audioExp.fulfill()
                 }
+            },
+            onDisplayList: { list in
+                if list.first?.width == 960 { layoutExp.fulfill() }
             }
         )
 
@@ -123,8 +129,28 @@ final class EndToEndSessionTests: XCTestCase {
         XCTAssertTrue(ack.accepted)
         XCTAssertEqual(ack.actualWidth, 960)
         XCTAssertEqual(ack.actualHeight, 540)
-        await fulfillment(of: [resizedFrameExp], timeout: 10.0)
+        await fulfillment(of: [resizedFrameExp, layoutExp], timeout: 10.0)
 
+        await client.disconnect()
+        await host.stop()
+    }
+
+    func testPhysicalSelectionUsesRealIDsAndMainSentinel() async throws {
+        let source = TwoScreens()
+        let host = SwiftDeskHost(configuration: .init(identity: DeviceIdentity(), hostName: "Two", port: 0, frameSource: source))
+        let port = try await host.start()
+        let client = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+        let secondary = expectation(description: "Secondary selected")
+        let main = expectation(description: "Physical main restored")
+        client.setCallbacks(onVideoFrame: { _ in }, onDisplayList: { list in
+            let active = list.first { $0.isActive == true }
+            if active?.id == UInt32.max { secondary.fulfill() }
+            if active?.id == 2 && active?.isPrimary == true { main.fulfill() }
+        })
+        _ = try await client.connect(host: "127.0.0.1", port: port)
+        try await client.selectDisplay(UInt32.max)
+        try await client.selectDisplay(0)
+        await fulfillment(of: [secondary, main], timeout: 5, enforceOrder: true)
         await client.disconnect()
         await host.stop()
     }
@@ -232,4 +258,33 @@ final class EndToEndSessionTests: XCTestCase {
         XCTAssertEqual(try WireCodec.decodeControl(fpsMsg), .updateFPS(fps: 30))
     }
     #endif
+}
+
+private final class TwoScreens: HostFrameSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private var current: UInt32 = 2
+
+    func availableDisplays() async -> [DisplayDescriptor] {
+        let active = lock.withLock { current }
+        return [UInt32.max, 2].map {
+            DisplayDescriptor(id: $0, name: "Monitor", width: 640, height: 360, scaleFactor: 1,
+                              isVirtual: false, isPrimary: $0 == 2, isActive: $0 == active)
+        }
+    }
+
+    func start(displayID: UInt32?, targetFPS: Int, audioEnabled: Bool,
+               onVideoFrame: @escaping @Sendable (CVPixelBuffer, CMTime, UInt16) -> Void,
+               onAudioPCM: @escaping @Sendable ([Float], UInt64) -> Void) async throws {
+        XCTAssertEqual(displayID, 2)
+    }
+
+    func selectPhysicalDisplay(_ id: UInt32) async throws {
+        lock.withLock { current = id == 0 ? 2 : id }
+    }
+
+    func resizeViewport(_ request: ViewportResizeRequest) async -> ViewportResizeAck {
+        await SyntheticFrameSource().resizeViewport(request)
+    }
+    func updateTargetFPS(_ fps: Int) async {}
+    func stop() async {}
 }

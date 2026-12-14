@@ -190,6 +190,7 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var cursorMonitor: CursorMonitor?
     #endif
     private var isAuthenticated = false
+    private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoSendQueue = AsyncPacketSender<VideoPacket>(capacity: 4)
     private var audioSendQueue = AsyncPacketSender<AudioPacket>(capacity: 32)
@@ -247,6 +248,7 @@ private final class ActivePeerSession: @unchecked Sendable {
         }
         curMon?.stop()
         #endif
+        displayRequests.continuation.finish()
         enc?.invalidate()
         ctrl?.close()
         vid?.close()
@@ -408,20 +410,8 @@ private final class ActivePeerSession: @unchecked Sendable {
             }
             trackTask(task)
 
-        case .viewportResize(let req):
-            let task = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                let ack = await self.config.frameSource.resizeViewport(req)
-                self.lock.withLock { self.videoEncoder }?.requestKeyframe()
-                try? await channel.sendControl(.viewportResizeAck(ack))
-            }
-            trackTask(task)
-
-        case .selectDisplay(let displayID):
-            let task = Task<Void, Never> { [weak self] in
-                await self?.restartMediaCapture(displayID: displayID)
-            }
-            trackTask(task)
+        case .viewportResize, .selectDisplay:
+            displayRequests.continuation.yield(message)
 
         case .disconnect:
             await stop()
@@ -478,9 +468,10 @@ private final class ActivePeerSession: @unchecked Sendable {
 
     private func startMediaPipeline(preferences: SessionPreferences) async {
         let displays = await config.frameSource.availableDisplays()
-        let initialWidth = displays.first?.width ?? 1280
-        let initialHeight = displays.first?.height ?? 720
-        let initialScale = UInt16(((displays.first?.scaleFactor ?? 2.0) * 100.0).rounded())
+        let initial = displays.first(where: { $0.isPrimary && !$0.isVirtual }) ?? displays.first
+        let initialWidth = initial?.width ?? 1280
+        let initialHeight = initial?.height ?? 720
+        let initialScale = UInt16(((initial?.scaleFactor ?? 2.0) * 100.0).rounded())
 
         do {
             let encoder = try HardwareVideoEncoder(
@@ -504,7 +495,7 @@ private final class ActivePeerSession: @unchecked Sendable {
             }
 
             try await config.frameSource.start(
-                displayID: displays.first?.id,
+                displayID: initial?.id,
                 targetFPS: preferences.targetFPS,
                 audioEnabled: preferences.audioEnabled,
                 onVideoFrame: { [weak self] pixelBuffer, pts, _ in
@@ -525,6 +516,19 @@ private final class ActivePeerSession: @unchecked Sendable {
                     }
                 }
             )
+            let requests = displayRequests
+            let source = config.frameSource
+            #if os(macOS)
+            (source as? ScreenCaptureEngine)?.onDeferredResize = { request in
+                requests.continuation.yield(.viewportResize(request))
+            }
+            #endif
+            trackTask(Task { [weak self] in
+                await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
+                    guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
+                    try await channel.sendControl(message)
+                }
+            })
         } catch {
             let ctrl = lock.withLock { controlChannel }
             try? await ctrl?.sendControl(.disconnect(reason: "Host capture error: \(error.localizedDescription)"))
@@ -532,30 +536,30 @@ private final class ActivePeerSession: @unchecked Sendable {
         }
     }
 
-    private func restartMediaCapture(displayID: UInt32) async {
-        let (prefs, enc) = lock.withLock { (negotiated, videoEncoder) }
-        enc?.requestKeyframe()
-        try? await config.frameSource.start(
-            displayID: displayID,
-            targetFPS: prefs.targetFPS,
-            audioEnabled: prefs.audioEnabled,
-            onVideoFrame: { [weak self] pixelBuffer, pts, _ in
-                guard let self else { return }
-                self.lock.lock()
-                let activeEncoder = self.videoEncoder
-                self.lock.unlock()
-                try? activeEncoder?.encode(pixelBuffer: pixelBuffer, presentationTime: pts)
-            },
-            onAudioPCM: { [weak self] pcm, ptsMicros in
-                guard let self else { return }
-                self.lock.lock()
-                let activeAudio = self.audioEncoder
-                self.lock.unlock()
-                if let packet = try? activeAudio?.encode(pcmFloatInterleaved: pcm, presentationTimeMicros: ptsMicros) {
-                    self.audioSendQueue.enqueue(packet, keepIfKeyframe: false)
-                }
-            }
-        )
+}
+
+/// Process changes in order after capture starts, independently of the input reader.
+private func processDisplayRequests(
+    _ requests: AsyncStream<ControlMessage>, source: HostFrameSource, encoder: HardwareVideoEncoder,
+    send: @Sendable (ControlMessage) async throws -> Void
+) async {
+    for await message in requests {
+        guard !Task.isCancelled else { return }
+        var ack: ViewportResizeAck?
+        switch message {
+        case .viewportResize(let request):
+            ack = await source.resizeViewport(request)
+        case .selectDisplay(let id):
+            // A hot-unplug can race the selection. Report the actual layout even on failure.
+            try? await source.selectPhysicalDisplay(id)
+        default:
+            continue
+        }
+        guard !Task.isCancelled else { return }
+        try? await send(.displayList(await source.availableDisplays()))
+        if let ack { try? await send(.viewportResizeAck(ack)) }
+        encoder.requestKeyframe()
+        source.reemitLastFrame()
     }
 }
 
@@ -609,6 +613,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     #if os(macOS)
     private var cursorMonitor: CursorMonitor?
     #endif
+    private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoQueue = AsyncPacketSender<VideoPacket>(capacity: 3)
     private var audioQueue = AsyncPacketSender<AudioPacket>(capacity: 32)
@@ -657,6 +662,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         }
         curMon?.stop()
         #endif
+        displayRequests.continuation.finish()
         enc?.invalidate()
         tunnel.close()
         for t in running { t.cancel() }
@@ -827,36 +833,9 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
                 await self?.config.frameSource.updateTargetFPS(clamped)
             }
             trackTask(task)
-        case .viewportResize(let req):
-            let task = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                let ack = await self.config.frameSource.resizeViewport(req)
-                self.lock.withLock { self.videoEncoder }?.requestKeyframe()
-                try? await self.sendControl(.viewportResizeAck(ack))
-            }
-            trackTask(task)
-        case .selectDisplay(let displayID):
-            let task = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                let (prefs, enc) = self.lock.withLock { (self.negotiated, self.videoEncoder) }
-                enc?.requestKeyframe()
-                try? await self.config.frameSource.start(
-                    displayID: displayID,
-                    targetFPS: prefs.targetFPS,
-                    audioEnabled: prefs.audioEnabled,
-                    onVideoFrame: { [weak self] pb, pts, _ in
-                        guard let self else { return }
-                        try? self.lock.withLock { self.videoEncoder }?.encode(pixelBuffer: pb, presentationTime: pts)
-                    },
-                    onAudioPCM: { [weak self] pcm, ptsMicros in
-                        guard let self else { return }
-                        if let pkt = try? self.lock.withLock({ self.audioEncoder })?.encode(pcmFloatInterleaved: pcm, presentationTimeMicros: ptsMicros) {
-                            self.audioQueue.enqueue(pkt, keepIfKeyframe: false)
-                        }
-                    }
-                )
-            }
-            trackTask(task)
+        case .viewportResize, .selectDisplay:
+            displayRequests.continuation.yield(message)
+
         case .disconnect:
             await stop()
         default:
@@ -865,9 +844,10 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     }
 
     private func startMediaPipeline(preferences: SessionPreferences, displays: [DisplayDescriptor]) async {
-        let initialWidth = displays.first?.width ?? 1280
-        let initialHeight = displays.first?.height ?? 720
-        let initialScale = UInt16(((displays.first?.scaleFactor ?? 2.0) * 100.0).rounded())
+        let initial = displays.first(where: { $0.isPrimary && !$0.isVirtual }) ?? displays.first
+        let initialWidth = initial?.width ?? 1280
+        let initialHeight = initial?.height ?? 720
+        let initialScale = UInt16(((initial?.scaleFactor ?? 2.0) * 100.0).rounded())
 
         do {
             let encoder = try HardwareVideoEncoder(
@@ -890,7 +870,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             }
 
             try await config.frameSource.start(
-                displayID: displays.first?.id,
+                displayID: initial?.id,
                 targetFPS: preferences.targetFPS,
                 audioEnabled: preferences.audioEnabled,
                 onVideoFrame: { [weak self] pixelBuffer, pts, _ in
@@ -905,6 +885,18 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
                     }
                 }
             )
+            let requests = displayRequests
+            let source = config.frameSource
+            #if os(macOS)
+            (source as? ScreenCaptureEngine)?.onDeferredResize = { request in
+                requests.continuation.yield(.viewportResize(request))
+            }
+            #endif
+            trackTask(Task { [weak self] in
+                await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
+                    try await self?.sendControl(message)
+                }
+            })
         } catch {
             try? await sendControl(.disconnect(reason: "Host capture error: \(error.localizedDescription)"))
             await stop()

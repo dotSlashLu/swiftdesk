@@ -179,7 +179,7 @@ final class SessionTopBarTests: XCTestCase {
             RemoteDesktopView(
                 frames: frames,
                 cursors: cursors,
-                displays: [PeerDisplay(id: 0, width: 64, height: 64, x: 0, y: 0, scale: 1, name: "1")],
+                displays: [PeerDisplay(displayID: 0, width: 64, height: 64, x: 0, y: 0, scale: 1, name: "1")],
                 selectedDisplay: 0,
                 acceptsKeyboardInput: false,
                 isTopBarVisible: true,

@@ -132,13 +132,24 @@ struct NetworkSettings: Equatable {
 }
 
 struct PeerDisplay: Equatable, Identifiable {
-    var id: Int
+    var id: Int { Int(displayID) }
+    var displayID: UInt32
     var width: Int
     var height: Int
     var x: Int
     var y: Int
     var scale: Double
     var name: String
+    var isPrimary = false
+    var isVirtual = false
+}
+
+extension PeerDisplay {
+    init(_ descriptor: DisplayDescriptor) {
+        self.init(displayID: descriptor.id, width: descriptor.width, height: descriptor.height,
+                  x: 0, y: 0, scale: descriptor.scaleFactor, name: descriptor.name,
+                  isPrimary: descriptor.isPrimary, isVirtual: descriptor.isVirtual)
+    }
 }
 
 struct RemoteDisplayState: Equatable {
@@ -934,6 +945,12 @@ final class CoreClient: ObservableObject {
                             self?.handleRemoteClipboard(payload)
                         }
                     },
+                    onDisplayList: { [weak self] list in
+                        Task { @MainActor in
+                            guard let self, self.sessionID == newSessionID else { return }
+                            self.applyDisplayList(list)
+                        }
+                    },
                     onCursorShape: { [weak self] shape in
                         Task { @MainActor in
                             self?.handleRemoteCursorShape(shape)
@@ -971,24 +988,7 @@ final class CoreClient: ObservableObject {
                 self.activeClient = client
                 self.peerHostname = info.hostName
                 self.peerSupportsAdaptiveDisplay = true
-                self.displays = info.displays.enumerated().map { idx, d in
-                    PeerDisplay(
-                        id: idx,
-                        width: d.width,
-                        height: d.height,
-                        x: 0,
-                        y: 0,
-                        scale: d.scaleFactor,
-                        name: d.name
-                    )
-                }
-                self.remoteDisplayState = RemoteDisplayState(
-                    current: 0,
-                    virtualDisplayID: info.displays.first(where: { $0.isVirtual })?.name ?? "",
-                    screenLocked: false,
-                    physicalDisplaysDisabled: false,
-                    deferred: false
-                )
+                self.applyDisplayList(info.displays)
                 let transport = LocalizedMessage(isRelayPath ? "connected · Relay (E2EE)" : "connected · QUIC (direct)")
                 self.sessionTransport = transport
                 self.connectionState = transport.description
@@ -1193,11 +1193,24 @@ final class CoreClient: ObservableObject {
         return true
     }
 
-    func useRemotePhysicalDisplay(_ name: String = "") {
+    func useRemotePhysicalDisplay(_ id: UInt32? = nil) {
         guard let client = activeClient, sessionReady else { return }
-        if let match = displays.first(where: { $0.name == name }) {
-            Task { try? await client.selectDisplay(UInt32(match.id)) }
+        let target = id ?? displays.first { $0.isPrimary && !$0.isVirtual }?.displayID ?? 0
+        displayRequestID += 1
+        Task {
+            do { try await client.selectDisplay(target) }
+            catch { if activeClient === client { displayError = LocalizedMessage(error.localizedDescription) } }
         }
+    }
+
+    private func applyDisplayList(_ list: [DisplayDescriptor]) {
+        let active = list.first { $0.isActive == true } ?? list.first { $0.isPrimary } ?? list.first
+        displays = list.map(PeerDisplay.init)
+        remoteDisplayState = RemoteDisplayState(
+            current: Int(active?.id ?? 0),
+            virtualDisplayID: list.first { $0.isVirtual }?.name ?? "",
+            screenLocked: false, physicalDisplaysDisabled: false, deferred: false
+        )
     }
 
     // MARK: - Private Helpers
@@ -1212,7 +1225,7 @@ final class CoreClient: ObservableObject {
         let frame = VideoFrame(
             session: session,
             display: remoteDisplayState?.current ?? 0,
-            displayName: displays.first?.name ?? "",
+            displayName: displays.first { $0.id == remoteDisplayState?.current }?.name ?? "",
             width: decoded.width,
             height: decoded.height,
             stride: rowBytes,

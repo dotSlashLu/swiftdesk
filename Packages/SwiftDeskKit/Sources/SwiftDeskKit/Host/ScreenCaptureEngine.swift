@@ -48,6 +48,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
     private var onVideoFrame: (@Sendable (CVPixelBuffer, CMTime, UInt16) -> Void)?
     private var onAudioPCM: (@Sendable ([Float], UInt64) -> Void)?
     private var audioAccumulator: [Float] = []
+    var onDeferredResize: (@Sendable (ViewportResizeRequest) -> Void)?
     private var pendingResizeWhileLocked: ViewportResizeRequest?
     private var unlockMonitorTask: Task<Void, Never>?
     private var sleepAssertionID: IOPMAssertionID = 0
@@ -76,12 +77,19 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
 
     public func availableDisplays() async -> [DisplayDescriptor] {
         Self.wakeDisplaysIfNeeded()
-        let mainID = CGMainDisplayID()
+        let mainID = virtualDisplayManager.physicalMainID ?? CGMainDisplayID()
+        let active = stateLock.withLock { currentDisplayID } ?? mainID
         let virtualID = virtualDisplayManager.activeDisplayID
 
         if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
            !content.displays.isEmpty {
-            return content.displays.enumerated().map { idx, scDisplay in
+            let ordered = content.displays.sorted { lhs, rhs in
+                func rank(_ id: UInt32) -> (Int, UInt32) {
+                    (id == mainID ? 0 : id == virtualID ? 2 : 1, id)
+                }
+                return rank(lhs.displayID) < rank(rhs.displayID)
+            }
+            return ordered.enumerated().map { idx, scDisplay in
                 let mode = CGDisplayCopyDisplayMode(scDisplay.displayID)
                 let rawW = mode?.pixelWidth ?? scDisplay.width
                 let rawH = mode?.pixelHeight ?? scDisplay.height
@@ -95,7 +103,8 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                     height: pixelH,
                     scaleFactor: max(1.0, scale),
                     isVirtual: isVirtual,
-                    isPrimary: scDisplay.displayID == mainID
+                    isPrimary: scDisplay.displayID == mainID,
+                    isActive: scDisplay.displayID == active
                 )
             }
         }
@@ -122,7 +131,8 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                 height: pixelH,
                 scaleFactor: max(1.0, scale),
                 isVirtual: isVirtual,
-                isPrimary: id == mainID
+                isPrimary: id == mainID,
+                isActive: id == active
             )
         }
     }
@@ -149,6 +159,22 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         }
 
         try await startCaptureStream(displayID: displayID)
+    }
+
+    public func selectPhysicalDisplay(_ id: UInt32) async throws {
+        let target = id == 0 ? (virtualDisplayManager.physicalMainID ?? CGMainDisplayID()) : id
+        guard target != virtualDisplayManager.activeDisplayID, CGDisplayIsActive(target) != 0 else {
+            throw ScreenCaptureError.noDisplayAvailable
+        }
+        let watcher = stateLock.withLock {
+            pendingResizeWhileLocked = nil
+            defer { unlockMonitorTask = nil }
+            return unlockMonitorTask
+        }
+        watcher?.cancel()
+        // Move capture off the virtual screen before destroying its WindowServer object.
+        try await startCaptureStream(displayID: target)
+        await restorePhysicalDesktop()
     }
 
     public func resizeViewport(_ request: ViewportResizeRequest) async -> ViewportResizeAck {
@@ -222,6 +248,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
             while !Task.isCancelled {
                 try? await Task.sleep(nanoseconds: 500_000_000)
                 guard let self else { return }
+                if Task.isCancelled { return }
                 if !Self.isScreenLocked() {
                     let pending = self.stateLock.withLock { () -> ViewportResizeRequest? in
                         let req = self.pendingResizeWhileLocked
@@ -230,7 +257,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                         return req
                     }
                     if let pending {
-                        _ = await self.applyVirtualDisplayResize(pending)
+                        self.onDeferredResize?(pending)
                     }
                     return
                 }
@@ -277,6 +304,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
             let w = unlockMonitorTask
             let a = sleepAssertionID
             stream = nil
+            currentDisplayID = nil
             unlockMonitorTask = nil
             pendingResizeWhileLocked = nil
             lastPixelBuffer = nil
@@ -290,6 +318,10 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         if let active {
             try? await active.stopCapture()
         }
+        await restorePhysicalDesktop()
+    }
+
+    private func restorePhysicalDesktop() async {
         if virtualDisplayManager.activeDisplayID != nil {
             // Restore physical display arrangement first so original 4K/2K coordinates are valid,
             // then return moved windows to their saved physical frames, then destroy virtual display.
@@ -359,6 +391,8 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         let selected: SCDisplay
         if let requested = displayID, let match = content.displays.first(where: { $0.displayID == requested }) {
             selected = match
+        } else if displayID != nil && displayID != 0 {
+            throw ScreenCaptureError.noDisplayAvailable
         } else if let primary = content.displays.first(where: { $0.displayID == CGMainDisplayID() }) {
             selected = primary
         } else if let first = content.displays.first {
@@ -374,14 +408,18 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         )
         let scale = selected.width > 0 ? Double(pixelW) / Double(selected.width) : 2.0
 
-        let (fps, wantAudio, existing, displayChangedCb) = stateLock.withLock { () -> (Int, Bool, SCStream?, (@Sendable (CGDirectDisplayID) -> Void)?) in
-            self.currentDisplayID = selected.displayID
-            self.currentCaptureWidth = pixelW
-            self.currentCaptureHeight = pixelH
-            self.currentScalePercent = UInt16((max(1.0, scale) * 100.0).rounded())
-            return (self.targetFPS, self.audioEnabled, self.stream, self.onActiveDisplayChanged)
+        let (fps, wantAudio, existing) = stateLock.withLock { (targetFPS, audioEnabled, stream) }
+        func commitSelection() {
+            stateLock.withLock {
+                self.lastPixelBuffer = nil
+                self.lastVideoEmitNanos = 0
+                self.currentDisplayID = selected.displayID
+                self.currentCaptureWidth = pixelW
+                self.currentCaptureHeight = pixelH
+                self.currentScalePercent = UInt16((max(1.0, scale) * 100.0).rounded())
+            }
+            onActiveDisplayChanged?(selected.displayID)
         }
-        displayChangedCb?(selected.displayID)
 
         let filter = SCContentFilter(display: selected, excludingWindows: [])
         let config = SCStreamConfiguration()
@@ -400,6 +438,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         if let existing {
             try await existing.updateContentFilter(filter)
             try await existing.updateConfiguration(config)
+            commitSelection()
             return
         }
 
@@ -408,6 +447,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         if wantAudio {
             try newStream.addStreamOutput(self, type: .audio, sampleHandlerQueue: audioQueue)
         }
+        commitSelection()
         try await newStream.startCapture()
 
         stateLock.withLock {

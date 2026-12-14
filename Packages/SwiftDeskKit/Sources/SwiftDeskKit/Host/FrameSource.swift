@@ -9,6 +9,7 @@ import Foundation
 /// Real hosts use `ScreenCaptureEngine` (macOS ScreenCaptureKit); automated tests and UI preview
 /// mode use `SyntheticFrameSource` with zero screen-recording permission required.
 public protocol HostFrameSource: AnyObject, Sendable {
+    func selectPhysicalDisplay(_ id: UInt32) async throws
     func availableDisplays() async -> [DisplayDescriptor]
     func start(
         displayID: UInt32?,
@@ -25,6 +26,7 @@ public protocol HostFrameSource: AnyObject, Sendable {
 
 public extension HostFrameSource {
     func reemitLastFrame() {}
+    func selectPhysicalDisplay(_ id: UInt32) async throws {}
 }
 
 /// Deterministic animated BGRA test pattern + optional 440Hz sine audio generator.

@@ -13,13 +13,16 @@ import VideoToolbox
 private let displayLogger = Logger(subsystem: "com.swiftdesk.mobile", category: "display")
 
 struct RemoteDisplay: Decodable, Identifiable, Equatable {
-    let id: Int32
+    let displayID: UInt32
+    var id: Int32 { Int32(bitPattern: displayID) }
+    let isPrimary: Bool
+    let isVirtual: Bool
     let name: String
     let width: Int
     let height: Int
     let scale: Double?
 
-    var title: String { "Display \(id + 1)" }
+    var title: String { isPrimary && !isVirtual ? "Main Physical Display" : name }
     var isRetina: Bool { (scale ?? 1) > 1.5 }
     var logicalSize: CGSize {
         let factor = max(1, scale ?? 1)
@@ -39,7 +42,7 @@ struct RemoteDisplayLayout: Equatable {
     var deferred = false
 
     var isFitted: Bool {
-        !virtualDisplay.isEmpty && displays.contains { $0.id == current && $0.name == virtualDisplay }
+        activeDisplay?.isVirtual == true
     }
 
     var activeDisplay: RemoteDisplay? {
@@ -47,7 +50,7 @@ struct RemoteDisplayLayout: Equatable {
     }
 
     var physicalDisplays: [RemoteDisplay] {
-        displays.filter { virtualDisplay.isEmpty || $0.name != virtualDisplay }
+        displays.filter { !$0.isVirtual }
     }
 }
 
@@ -424,6 +427,12 @@ final class MobileSession: ObservableObject {
                     onAudioPCM: { pcm in
                         audioPlayerRef.enqueuePCM(pcm)
                     },
+                    onDisplayList: { [weak self] list in
+                        Task { @MainActor in
+                            guard let self, self.generation == sessionGen else { return }
+                            self.applyDisplayList(list, box: layoutBox)
+                        }
+                    },
                     onDisconnect: { [weak self] error in
                         Task { @MainActor in
                             guard let self, self.generation == sessionGen else { return }
@@ -462,27 +471,9 @@ final class MobileSession: ObservableObject {
                 self.transport = viaRelay ? "Relay (E2EE)" : "QUIC (Direct)"
                 self.secured = true
 
-                let mappedDisplays = info.displays.enumerated().map { idx, d in
-                    RemoteDisplay(
-                        id: Int32(idx),
-                        name: d.name,
-                        width: d.width,
-                        height: d.height,
-                        scale: d.scaleFactor
-                    )
-                }
-                let virtualName = info.displays.first(where: { $0.isVirtual })?.name ?? ""
-                self.displayLayout = RemoteDisplayLayout(
-                    displays: mappedDisplays,
-                    current: 0,
-                    revision: 1,
-                    virtualDisplay: virtualName,
-                    locked: false,
-                    deferred: false
-                )
-                layoutBox.update(display: 0, revision: 1)
+                self.applyDisplayList(info.displays, box: layoutBox)
                 self.phase = .awaitingFrame
-                self.recordDiagnostic("connected host=\(info.hostName) quic+hevc displays=\(mappedDisplays.count)")
+                self.recordDiagnostic("connected host=\(info.hostName) quic+hevc displays=\(info.displays.count)")
                 self.startStatsLoop(generation: sessionGen, client: client)
             } catch {
                 guard self.generation == sessionGen else { return }
@@ -783,9 +774,42 @@ final class MobileSession: ObservableObject {
     }
 
     func selectDisplay(_ display: RemoteDisplay?) {
-        guard let client = activeClient, let display else { return }
+        guard let client = activeClient, displayChange != .waiting else { return }
+        let target = display?.displayID ?? displayLayout.physicalDisplays.first { $0.isPrimary }?.displayID ?? 0
         lastDisplayAction = .physical(display)
-        Task { try? await client.selectDisplay(UInt32(max(0, display.id))) }
+        displayRequest += 1
+        let request = displayRequest
+        displayChange = .waiting
+        displayTimeout?.cancel()
+        displayTimeout = Task { [weak self] in
+            do {
+                try await client.selectDisplay(target)
+                try await Task.sleep(for: Self.displayTimeoutDuration)
+                guard !Task.isCancelled, self?.displayRequest == request else { return }
+                self?.displayChange = .failed("Display change timed out.")
+            } catch {
+                guard !Task.isCancelled, self?.displayRequest == request else { return }
+                self?.displayChange = .failed(error.localizedDescription)
+            }
+        }
+    }
+
+    private func applyDisplayList(_ list: [DisplayDescriptor], box: DisplayLayoutSnapshotBox) {
+        let active = list.first { $0.isActive == true } ?? list.first { $0.isPrimary } ?? list.first
+        let current = Int32(bitPattern: active?.id ?? 0)
+        let revision = displayLayout.revision &+ 1
+        let screens = list.map {
+            RemoteDisplay(displayID: $0.id, isPrimary: $0.isPrimary, isVirtual: $0.isVirtual,
+                          name: $0.name, width: $0.width, height: $0.height, scale: $0.scaleFactor)
+        }
+        box.update(display: current, revision: revision)
+        displayLayout = RemoteDisplayLayout(displays: screens, current: current, revision: revision,
+                                            virtualDisplay: list.first { $0.isVirtual }?.name ?? "")
+        if case .physical(let requested) = lastDisplayAction {
+            displayTimeout?.cancel()
+            displayChange = (requested.map { $0.id == current } ?? (active?.isPrimary == true))
+                ? .idle : .failed("The requested display is unavailable.")
+        }
     }
 
     func dismissDisplayError() {

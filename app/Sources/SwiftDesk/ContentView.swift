@@ -23,9 +23,8 @@ final class FrameSink {
 
     static func desktopOrigin(for frame: VideoFrame, displays: [PeerDisplay], selectedDisplay: Int?) -> CGPoint? {
         guard frame.width > 0, frame.height > 0 else { return nil }
-        if displays.indices.contains(frame.display),
+        if let display = displays.first(where: { $0.id == frame.display }),
            selectedDisplay == nil || selectedDisplay == frame.display {
-            let display = displays[frame.display]
             if frame.displayName.isEmpty || frame.displayName == display.name {
                 return CGPoint(x: display.x, y: display.y)
             }
@@ -46,7 +45,7 @@ struct ContentView: View {
     private enum DisplaySelection: Hashable {
         case adaptive
         case primary
-        case physical(String)
+        case physical(UInt32)
     }
 
     private struct FrameFormat: Equatable {
@@ -310,7 +309,7 @@ struct ContentView: View {
             switch selection {
             case .adaptive: requestViewport(immediate: true)
             case .primary: core.useRemotePhysicalDisplay()
-            case .physical(let name): core.useRemotePhysicalDisplay(name)
+            case .physical(let id): core.useRemotePhysicalDisplay(id)
             }
         }
     }
@@ -376,17 +375,16 @@ struct ContentView: View {
                         Text(l10n("Main physical display")).tag(DisplaySelection.primary)
                     }
                     ForEach(core.displays) { display in
-                        if !display.name.isEmpty, display.name != core.remoteDisplayState?.virtualDisplayID {
-                            Text(l10n("Display %@ · %@ × %@", String(display.id + 1), String(display.width), String(display.height)))
-                                .tag(DisplaySelection.physical(display.name))
+                        if !display.isVirtual && !display.isPrimary {
+                            Text("\(display.name) · \(display.width) × \(display.height)")
+                                .tag(DisplaySelection.physical(display.displayID))
                         }
                     }
                 }
                 .disabled(!core.sessionReady || core.remoteDisplayState?.screenLocked == true)
 
                 if let format = frameFormat {
-                    let isRetina = core.displays.indices.contains(format.display)
-                        && core.displays[format.display].scale > 1.5
+                    let isRetina = core.displays.contains { $0.id == format.display && $0.scale > 1.5 }
                     let resolutionText = isRetina
                         ? l10n("%@ × %@ px · Retina", String(format.width), String(format.height))
                         : "\(format.width) × \(format.height) px"

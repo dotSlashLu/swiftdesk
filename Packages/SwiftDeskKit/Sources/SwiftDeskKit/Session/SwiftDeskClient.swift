@@ -53,6 +53,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
     private var onVideoFrame: (@Sendable (DecodedVideoFrame) -> Void)?
     private var onAudioPCM: (@Sendable ([Float]) -> Void)?
     private var onClipboard: (@Sendable (ClipboardPayload) -> Void)?
+    private var onDisplayList: (@Sendable ([DisplayDescriptor]) -> Void)?
     private var onCursorShape: (@Sendable (CursorShape) -> Void)?
     private var onDisconnect: (@Sendable (Error?) -> Void)?
 
@@ -71,6 +72,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
         onVideoFrame: @escaping @Sendable (DecodedVideoFrame) -> Void,
         onAudioPCM: (@Sendable ([Float]) -> Void)? = nil,
         onClipboard: (@Sendable (ClipboardPayload) -> Void)? = nil,
+        onDisplayList: (@Sendable ([DisplayDescriptor]) -> Void)? = nil,
         onCursorShape: (@Sendable (CursorShape) -> Void)? = nil,
         onDisconnect: (@Sendable (Error?) -> Void)? = nil
     ) {
@@ -78,6 +80,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
         self.onVideoFrame = onVideoFrame
         self.onAudioPCM = onAudioPCM
         self.onClipboard = onClipboard
+        self.onDisplayList = onDisplayList
         self.onCursorShape = onCursorShape
         self.onDisconnect = onDisconnect
         lock.unlock()
@@ -472,6 +475,10 @@ public final class SwiftDeskClient: @unchecked Sendable {
         case .pong(let ts):
             let cont = lock.withLock { pendingPingContinuations.removeValue(forKey: ts) }
             cont?.resume(returning: ts)
+            return false
+
+        case .displayList(let displays):
+            lock.withLock { onDisplayList }?(displays)
             return false
 
         case .viewportResizeAck(let ack):

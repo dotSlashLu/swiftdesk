@@ -134,6 +134,10 @@ public final class VirtualDisplayManager: @unchecked Sendable {
         )
     }
 
+    var physicalMainID: CGDirectDisplayID? {
+        lock.withLock { savedPhysicalOrigins.first { $0.origin == .zero }?.displayID }
+    }
+
     public var hasPromotedPrimary: Bool {
         lock.withLock { !savedPhysicalOrigins.isEmpty }
     }

@@ -45,6 +45,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
     public let scaleFactor: Double
     public let isVirtual: Bool
     public let isPrimary: Bool
+    /// The captured display may differ from the physical main display.
+    public let isActive: Bool?
 
     public init(
         id: UInt32,
@@ -53,7 +55,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         height: Int,
         scaleFactor: Double,
         isVirtual: Bool,
-        isPrimary: Bool
+        isPrimary: Bool,
+        isActive: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -62,6 +65,7 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         self.scaleFactor = scaleFactor
         self.isVirtual = isVirtual
         self.isPrimary = isPrimary
+        self.isActive = isActive
     }
 }
 
