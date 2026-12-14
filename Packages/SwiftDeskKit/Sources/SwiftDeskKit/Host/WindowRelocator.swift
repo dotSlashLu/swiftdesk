@@ -29,22 +29,16 @@ public final class WindowRelocator: @unchecked Sendable {
     /// display is promoted to Main Display `(0, 0)`, so disconnect restoration returns every window
     /// to its exact pixel-accurate physical coordinates.
     public func snapshotOriginalFrames(excluding virtualDisplayID: CGDirectDisplayID) async {
-        await withCheckedContinuation { continuation in
-            workQueue.async { [weak self] in
-                self?.snapshotOriginalFramesSync(excluding: virtualDisplayID)
-                continuation.resume()
-            }
+        await runWithTimeout(seconds: 2.0) { [weak self] in
+            self?.snapshotOriginalFramesSync(excluding: virtualDisplayID)
         }
     }
 
     /// Relocates visible regular-app windows onto `targetDisplayID`, clamping oversized windows to
     /// fit cleanly inside the display's usable area (below the menu bar).
     public func relocateWindows(to targetDisplayID: CGDirectDisplayID) async {
-        await withCheckedContinuation { continuation in
-            workQueue.async { [weak self] in
-                self?.relocateWindowsSync(to: targetDisplayID)
-                continuation.resume()
-            }
+        await runWithTimeout(seconds: 2.0) { [weak self] in
+            self?.relocateWindowsSync(to: targetDisplayID)
         }
     }
 
@@ -52,10 +46,43 @@ public final class WindowRelocator: @unchecked Sendable {
     /// and sizes. Call this after restoring physical display origins and before destroying the
     /// virtual display.
     public func restoreWindows() async {
-        await withCheckedContinuation { continuation in
-            workQueue.async { [weak self] in
-                self?.restoreWindowsSync()
-                continuation.resume()
+        await runWithTimeout(seconds: 2.0) { [weak self] in
+            self?.restoreWindowsSync()
+        }
+    }
+
+    /// Runs an AX operation on `workQueue` with a hard deadline so a hung third-party app can
+    /// never block session start, disconnect, or physical display restoration.
+    private func runWithTimeout(seconds: Double, _ body: @escaping @Sendable () -> Void) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            final class ResumeGate: @unchecked Sendable {
+                private let lock = NSLock()
+                private var resumed = false
+                private let continuation: CheckedContinuation<Void, Never>
+                init(_ continuation: CheckedContinuation<Void, Never>) { self.continuation = continuation }
+                func complete() {
+                    let shouldResume = lock.withLock { () -> Bool in
+                        if resumed { return false }
+                        resumed = true
+                        return true
+                    }
+                    if shouldResume { continuation.resume() }
+                }
+            }
+
+            let gate = ResumeGate(continuation)
+            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInitiated))
+            timer.schedule(deadline: .now() + seconds)
+            timer.setEventHandler {
+                timer.cancel()
+                gate.complete()
+            }
+            timer.resume()
+
+            workQueue.async {
+                body()
+                timer.cancel()
+                gate.complete()
             }
         }
     }
@@ -94,9 +121,13 @@ public final class WindowRelocator: @unchecked Sendable {
 
     private func snapshotOriginalFramesSync(excluding virtualDisplayID: CGDirectDisplayID) {
         guard AXIsProcessTrusted() else { return }
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         let virtualBounds = CGDisplayBounds(virtualDisplayID)
         let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated
+            // Never call AXUIElement on our own process from a background queue: AppKit
+            // short-circuits in-process AX setters onto NSWindow on the caller thread,
+            // deadlocking NSWMWindowCoordinator.
+            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != selfPID
         }
         for app in apps {
             let pid = app.processIdentifier
@@ -135,9 +166,10 @@ public final class WindowRelocator: @unchecked Sendable {
             height: max(200.0, targetBounds.height - topInset - bottomInset)
         )
 
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         let allDisplayBounds = Self.activeDisplayBounds()
         let apps = NSWorkspace.shared.runningApplications.filter {
-            $0.activationPolicy == .regular && !$0.isTerminated
+            $0.activationPolicy == .regular && !$0.isTerminated && $0.processIdentifier != selfPID
         }
 
         for app in apps {
@@ -192,7 +224,9 @@ public final class WindowRelocator: @unchecked Sendable {
         }
         guard !items.isEmpty, AXIsProcessTrusted() else { return }
 
+        let selfPID = ProcessInfo.processInfo.processIdentifier
         for item in items {
+            guard item.pid != selfPID else { continue }
             guard let current = Self.readFrame(of: item.element) else { continue }
             Self.applyFrame(item.originalFrame, to: item.element, currentSize: current.size)
         }

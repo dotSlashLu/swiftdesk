@@ -47,6 +47,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
     public let isPrimary: Bool
     /// The captured display may differ from the physical main display.
     public let isActive: Bool?
+    /// True when the host temporarily disabled this physical display while Fit-to-Window is active.
+    public let isDisabled: Bool?
 
     public init(
         id: UInt32,
@@ -56,7 +58,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         scaleFactor: Double,
         isVirtual: Bool,
         isPrimary: Bool,
-        isActive: Bool? = nil
+        isActive: Bool? = nil,
+        isDisabled: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -66,6 +69,7 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         self.isVirtual = isVirtual
         self.isPrimary = isPrimary
         self.isActive = isActive
+        self.isDisabled = isDisabled
     }
 }
 

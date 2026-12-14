@@ -15,6 +15,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
     public var password: String?
     public var trustedClientPublicKeys: Set<Data>
     public var advertiseBonjour: Bool
+    public var lockScreenOnDisconnect: Bool
     public var relay: RelayServerConfiguration?
     public var onRelayStatusChange: (@Sendable (Bool, String?) -> Void)?
     public var frameSource: HostFrameSource
@@ -29,6 +30,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
         password: String? = nil,
         trustedClientPublicKeys: Set<Data> = [],
         advertiseBonjour: Bool = false,
+        lockScreenOnDisconnect: Bool = false,
         relay: RelayServerConfiguration? = nil,
         onRelayStatusChange: (@Sendable (Bool, String?) -> Void)? = nil,
         frameSource: HostFrameSource,
@@ -42,6 +44,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
         self.password = password
         self.trustedClientPublicKeys = trustedClientPublicKeys
         self.advertiseBonjour = advertiseBonjour
+        self.lockScreenOnDisconnect = lockScreenOnDisconnect
         self.relay = relay
         self.onRelayStatusChange = onRelayStatusChange
         self.frameSource = frameSource
@@ -129,10 +132,10 @@ public final class SwiftDeskHost: @unchecked Sendable {
         currentRegistrar?.stop()
         currentListener?.stop()
         for session in sessions {
-            await session.stop()
+            await session.stop(hostStopping: true)
         }
         for session in relaySessions {
-            await session.stop()
+            await session.stop(hostStopping: true)
         }
         await config.frameSource.stop()
     }
@@ -143,9 +146,11 @@ public final class SwiftDeskHost: @unchecked Sendable {
             id: sessionID,
             tunnel: tunnel,
             config: config
-        ) { [weak self] finishedID in
-            self?.lock.withLock {
-                _ = self?.activeRelaySessions.removeValue(forKey: finishedID)
+        ) { [weak self] finishedID -> Bool in
+            guard let self else { return true }
+            return self.lock.withLock {
+                _ = self.activeRelaySessions.removeValue(forKey: finishedID)
+                return self.activeSessions.isEmpty && self.activeRelaySessions.isEmpty
             }
         }
         lock.withLock {
@@ -160,19 +165,17 @@ public final class SwiftDeskHost: @unchecked Sendable {
             id: sessionID,
             tunnel: tunnel,
             config: config
-        ) { [weak self] finishedID in
-            self?.removeSession(finishedID)
+        ) { [weak self] finishedID -> Bool in
+            guard let self else { return true }
+            return self.lock.withLock {
+                _ = self.activeSessions.removeValue(forKey: finishedID)
+                return self.activeSessions.isEmpty && self.activeRelaySessions.isEmpty
+            }
         }
         lock.lock()
         activeSessions[sessionID] = session
         lock.unlock()
         session.start()
-    }
-
-    private func removeSession(_ id: UUID) {
-        lock.lock()
-        activeSessions.removeValue(forKey: id)
-        lock.unlock()
     }
 }
 
@@ -181,7 +184,8 @@ private final class ActivePeerSession: @unchecked Sendable {
     let id: UUID
     private let tunnel: QUICPeerTunnel
     private let config: SwiftDeskHostConfiguration
-    private let onFinished: @Sendable (UUID) -> Void
+    /// Removes this session from the host registry and returns `true` iff no other session is active.
+    private let onFinished: @Sendable (UUID) -> Bool
 
     private let lock = NSLock()
     private var controlChannel: QUICStreamChannel?
@@ -207,7 +211,7 @@ private final class ActivePeerSession: @unchecked Sendable {
         id: UUID,
         tunnel: QUICPeerTunnel,
         config: SwiftDeskHostConfiguration,
-        onFinished: @escaping @Sendable (UUID) -> Void
+        onFinished: @escaping @Sendable (UUID) -> Bool
     ) {
         self.id = id
         self.tunnel = tunnel
@@ -225,10 +229,11 @@ private final class ActivePeerSession: @unchecked Sendable {
         }
     }
 
-    func stop() async {
-        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?, QUICStreamChannel?, QUICStreamChannel?, QUICStreamChannel?)? in
+    func stop(hostStopping: Bool = false) async {
+        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?, QUICStreamChannel?, QUICStreamChannel?, QUICStreamChannel?, Bool)? in
             if stopped { return nil }
             stopped = true
+            let wasAuthed = isAuthenticated
             let runningTasks = tasks
             tasks.removeAll()
             let enc = videoEncoder
@@ -240,9 +245,9 @@ private final class ActivePeerSession: @unchecked Sendable {
             controlChannel = nil
             videoChannel = nil
             audioChannel = nil
-            return (runningTasks, enc, ctrl, vid, aud)
+            return (runningTasks, enc, ctrl, vid, aud, wasAuthed)
         }
-        guard let (runningTasks, enc, ctrl, vid, aud) = snapshot else { return }
+        guard let (runningTasks, enc, ctrl, vid, aud, wasAuthenticated) = snapshot else { return }
 
         videoSendQueue.finish()
         audioSendQueue.finish()
@@ -265,8 +270,19 @@ private final class ActivePeerSession: @unchecked Sendable {
         let worker = lock.withLock { displayWorker }
         worker?.cancel()
         await worker?.value
-        await config.frameSource.stop()
-        onFinished(id)
+        let isLastSession = onFinished(id)
+        if isLastSession {
+            await config.frameSource.stop()
+            #if os(macOS)
+            if !hostStopping, wasAuthenticated, config.lockScreenOnDisconnect, config.frameSource is ScreenCaptureEngine {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                // Re-check right before locking in case the user reconnected immediately.
+                if onFinished(id) {
+                    ScreenCaptureEngine.lockScreen()
+                }
+            }
+            #endif
+        }
     }
 
     private func trackTask(_ task: Task<Void, Never>) {
@@ -659,7 +675,8 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     let id: UUID
     private let tunnel: RelayEncryptedTunnel
     private let config: SwiftDeskHostConfiguration
-    private let onFinished: @Sendable (UUID) -> Void
+    /// Removes this session from the host registry and returns `true` iff no other session is active.
+    private let onFinished: @Sendable (UUID) -> Bool
 
     private let lock = NSLock()
     private var videoEncoder: HardwareVideoEncoder?
@@ -675,13 +692,14 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     private var videoQueue = AsyncPacketSender<VideoPacket>(capacity: 3)
     private var audioQueue = AsyncPacketSender<AudioPacket>(capacity: 32)
     private var tasks: [Task<Void, Never>] = []
+    private var isAuthenticated = false
     private var stopped = false
 
     init(
         id: UUID,
         tunnel: RelayEncryptedTunnel,
         config: SwiftDeskHostConfiguration,
-        onFinished: @escaping @Sendable (UUID) -> Void
+        onFinished: @escaping @Sendable (UUID) -> Bool
     ) {
         self.id = id
         self.tunnel = tunnel
@@ -696,18 +714,19 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         lock.withLock { tasks.append(task) }
     }
 
-    func stop() async {
-        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?)? in
+    func stop(hostStopping: Bool = false) async {
+        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?, Bool)? in
             if stopped { return nil }
             stopped = true
+            let wasAuthed = isAuthenticated
             let running = tasks
             tasks.removeAll()
             let enc = videoEncoder
             videoEncoder = nil
             audioEncoder = nil
-            return (running, enc)
+            return (running, enc, wasAuthed)
         }
-        guard let (running, enc) = snapshot else { return }
+        guard let (running, enc, wasAuthenticated) = snapshot else { return }
 
         videoQueue.finish()
         audioQueue.finish()
@@ -727,8 +746,19 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         let worker = lock.withLock { displayWorker }
         worker?.cancel()
         await worker?.value
-        await config.frameSource.stop()
-        onFinished(id)
+        let isLastSession = onFinished(id)
+        if isLastSession {
+            await config.frameSource.stop()
+            #if os(macOS)
+            if !hostStopping, wasAuthenticated, config.lockScreenOnDisconnect, config.frameSource is ScreenCaptureEngine {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                // Re-check right before locking in case the user reconnected immediately.
+                if onFinished(id) {
+                    ScreenCaptureEngine.lockScreen()
+                }
+            }
+            #endif
+        }
     }
 
     private func sendControl(_ msg: ControlMessage) async throws {
@@ -788,6 +818,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             prefs.fileTransferAccepted = config.files != nil && prefs.fileTransferRequested == true
             lock.withLock {
                 self.negotiated = prefs
+                self.isAuthenticated = true
                 if let files = config.files, prefs.fileTransferAccepted == true {
                     filePipe = FilePipe(files) { [tunnel] in try await tunnel.send(kind: .bulk, payload: $0) }
                 }

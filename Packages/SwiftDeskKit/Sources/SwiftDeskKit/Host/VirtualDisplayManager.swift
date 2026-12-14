@@ -2,7 +2,9 @@
 // Licensed under the Apache License, Version 2.0
 
 #if os(macOS)
+import AppKit
 import CoreGraphics
+import Darwin
 import Foundation
 import ObjectiveC
 
@@ -32,14 +34,40 @@ public struct VirtualDisplayGeometry: Sendable, Equatable {
     public let scaleFactor: Double
 }
 
+public struct SavedPhysicalDisplay: Sendable, Equatable {
+    public let displayID: CGDirectDisplayID
+    public let origin: CGPoint
+    public let pixelWidth: Int
+    public let pixelHeight: Int
+    public let scaleFactor: Double
+    public let isPrimary: Bool
+}
+
 /// Clean-room Swift/ObjC runtime wrapper around macOS `CGVirtualDisplay` to create and resize
 /// a Retina virtual display in place so remote sessions match the viewer window's exact aspect ratio.
 public final class VirtualDisplayManager: @unchecked Sendable {
+    private typealias CGSConfigureDisplayEnabledFn = @convention(c) (CGDisplayConfigRef?, CGDirectDisplayID, Bool) -> CGError
+
+    private static let configureDisplayEnabledFn: CGSConfigureDisplayEnabledFn? = {
+        for path in [
+            "/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics",
+            "/System/Library/PrivateFrameworks/SkyLight.framework/SkyLight",
+        ] {
+            if let handle = dlopen(path, RTLD_LAZY),
+               let sym = dlsym(handle, "CGSConfigureDisplayEnabled") {
+                return unsafeBitCast(sym, to: CGSConfigureDisplayEnabledFn.self)
+            }
+        }
+        return nil
+    }()
+
     private let lock = NSLock()
     private let queue = DispatchQueue(label: "com.swiftdesk.virtualdisplay")
     private var activeDisplay: NSObject?
     private var _activeDisplayID: CGDirectDisplayID?
-    private var savedPhysicalOrigins: [(displayID: CGDirectDisplayID, origin: CGPoint)] = []
+    private var savedPhysicalDisplays: [SavedPhysicalDisplay] = []
+    private var _physicalDisplaysDisabled = false
+    private var terminateObserver: NSObjectProtocol?
 
     public var activeDisplayID: CGDirectDisplayID? {
         lock.lock()
@@ -47,9 +75,28 @@ public final class VirtualDisplayManager: @unchecked Sendable {
         return _activeDisplayID
     }
 
-    public init() {}
+    public var physicalDisplaysDisabled: Bool {
+        lock.withLock { _physicalDisplaysDisabled }
+    }
+
+    public var disabledPhysicalDisplays: [SavedPhysicalDisplay] {
+        lock.withLock { _physicalDisplaysDisabled ? savedPhysicalDisplays : [] }
+    }
+
+    public init() {
+        terminateObserver = NotificationCenter.default.addObserver(
+            forName: NSApplication.willTerminateNotification,
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            self?.teardown()
+        }
+    }
 
     deinit {
+        if let observer = terminateObserver {
+            NotificationCenter.default.removeObserver(observer)
+        }
         teardown()
     }
 
@@ -135,42 +182,113 @@ public final class VirtualDisplayManager: @unchecked Sendable {
     }
 
     var physicalMainID: CGDirectDisplayID? {
-        lock.withLock { savedPhysicalOrigins.first { $0.origin == .zero }?.displayID }
+        lock.withLock {
+            savedPhysicalDisplays.first(where: { $0.isPrimary })?.displayID
+                ?? savedPhysicalDisplays.first(where: { $0.origin == .zero })?.displayID
+        }
     }
 
     public var hasPromotedPrimary: Bool {
-        lock.withLock { !savedPhysicalOrigins.isEmpty }
+        lock.withLock { !savedPhysicalDisplays.isEmpty }
     }
 
-    /// Promotes the active virtual display to Main Display at `(0, 0)` and shifts physical displays
-    /// to its right without overlap so Menu Bar, Dock, Spotlight, and new windows land on it.
-    public func promoteToPrimary(virtualID: CGDirectDisplayID, logicalWidth: Int) {
+    /// Isolates the desktop to the active virtual display by promoting it to `(0, 0)` and
+    /// disabling physical monitors for the duration of the session (`.forSession`, never
+    /// `.permanently`). Falls back to shifting physical monitors to the right if macOS rejects
+    /// disabling them. Returns `true` when physical monitors were disabled.
+    @discardableResult
+    public func isolateToVirtualDisplay(
+        virtualID: CGDirectDisplayID,
+        logicalWidth: Int,
+        disablePhysicalDisplays: Bool = true
+    ) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        promoteVirtualDisplayToPrimaryLocked(virtualID: virtualID, logicalWidth: logicalWidth)
+        return isolateToVirtualDisplayLocked(
+            virtualID: virtualID,
+            logicalWidth: logicalWidth,
+            disablePhysicalDisplays: disablePhysicalDisplays
+        )
     }
 
-    /// Restores the physical monitors' saved primary/secondary origins before restoring windows
-    /// and destroying the virtual display.
+    /// Re-enables any disabled physical monitors (in a dedicated enable-only CoreGraphics
+    /// transaction, polling until WindowServer brings them active) and then restores their saved
+    /// primary/secondary origins in a second transaction before destroying the virtual display.
     public func restorePhysicalDisplayLayout() {
         lock.lock()
-        let saved = savedPhysicalOrigins
+        let saved = savedPhysicalDisplays
+        let wasDisabled = _physicalDisplaysDisabled
         let virtualID = _activeDisplayID
-        savedPhysicalOrigins.removeAll()
+        savedPhysicalDisplays.removeAll()
+        _physicalDisplaysDisabled = false
         lock.unlock()
 
         guard !saved.isEmpty else { return }
-        var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
-        for entry in saved {
-            CGConfigureDisplayOrigin(config, entry.displayID, Int32(entry.origin.x.rounded()), Int32(entry.origin.y.rounded()))
+
+        // Phase 1: Re-enable disabled physical displays ONLY. Mixing CGSConfigureDisplayEnabled
+        // and CGConfigureDisplayOrigin on still-disabled displays in one transaction causes
+        // WindowServer to reject the entire configuration.
+        if wasDisabled, let configureEnabled = Self.configureDisplayEnabledFn {
+            var enableCfg: CGDisplayConfigRef?
+            var batchSucceeded = false
+            if CGBeginDisplayConfiguration(&enableCfg) == .success, let enableCfg {
+                var allCallsOK = true
+                for entry in saved {
+                    if configureEnabled(enableCfg, entry.displayID, true) != .success {
+                        allCallsOK = false
+                    }
+                }
+                if allCallsOK, CGCompleteDisplayConfiguration(enableCfg, .forSession) == .success {
+                    batchSucceeded = true
+                } else {
+                    CGCancelDisplayConfiguration(enableCfg)
+                }
+            }
+
+            if !batchSucceeded {
+                // Retry each physical monitor individually so an unplugged/sleeping display
+                // cannot block the remaining displays from lighting back up.
+                for entry in saved {
+                    var singleCfg: CGDisplayConfigRef?
+                    if CGBeginDisplayConfiguration(&singleCfg) == .success, let singleCfg {
+                        if configureEnabled(singleCfg, entry.displayID, true) == .success {
+                            _ = CGCompleteDisplayConfiguration(singleCfg, .forSession)
+                        } else {
+                            CGCancelDisplayConfiguration(singleCfg)
+                        }
+                    }
+                }
+            }
+
+            // Wait for WindowServer to bring physical displays active before restoring origins
+            // or tearing down the virtual display.
+            let deadline = Date().addingTimeInterval(1.5)
+            while Date() < deadline {
+                if saved.allSatisfy({ CGDisplayIsActive($0.displayID) != 0 }) {
+                    break
+                }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
         }
-        if let virtualID {
+
+        // Phase 2: Restore exact saved multi-monitor origins on now-active physical displays.
+        var originCfg: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&originCfg) == .success, let originCfg else { return }
+        for entry in saved {
+            guard CGDisplayIsActive(entry.displayID) != 0 else { continue }
+            CGConfigureDisplayOrigin(
+                originCfg,
+                entry.displayID,
+                Int32(entry.origin.x.rounded()),
+                Int32(entry.origin.y.rounded())
+            )
+        }
+        if let virtualID, CGDisplayIsActive(virtualID) != 0 {
             let vBounds = CGDisplayBounds(virtualID)
             let offsetX = Int32(-max(1920.0, vBounds.width).rounded())
-            CGConfigureDisplayOrigin(config, virtualID, offsetX, 0)
+            CGConfigureDisplayOrigin(originCfg, virtualID, offsetX, 0)
         }
-        CGCompleteDisplayConfiguration(config, .forSession)
+        _ = CGCompleteDisplayConfiguration(originCfg, .forSession)
     }
 
     public func teardown() {
@@ -181,32 +299,82 @@ public final class VirtualDisplayManager: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func promoteVirtualDisplayToPrimaryLocked(virtualID: CGDirectDisplayID, logicalWidth: Int) {
-        if savedPhysicalOrigins.isEmpty {
+    private func isolateToVirtualDisplayLocked(
+        virtualID: CGDirectDisplayID,
+        logicalWidth: Int,
+        disablePhysicalDisplays: Bool
+    ) -> Bool {
+        // Safety guard: never disable physical monitors unless the virtual display is confirmed online.
+        guard CGDisplayIsOnline(virtualID) != 0, CGDisplayIsActive(virtualID) != 0 else {
+            return false
+        }
+
+        if savedPhysicalDisplays.isEmpty {
+            let mainID = CGMainDisplayID()
             var count: UInt32 = 0
             CGGetActiveDisplayList(0, nil, &count)
             if count > 0 {
                 var ids = [CGDirectDisplayID](repeating: 0, count: Int(count))
                 CGGetActiveDisplayList(count, &ids, &count)
-                savedPhysicalOrigins = ids.prefix(Int(count))
+                savedPhysicalDisplays = ids.prefix(Int(count))
                     .filter { $0 != virtualID }
-                    .map { ($0, CGDisplayBounds($0).origin) }
+                    .map { id in
+                        let bounds = CGDisplayBounds(id)
+                        let mode = CGDisplayCopyDisplayMode(id)
+                        let pxW = mode?.pixelWidth ?? max(64, Int(bounds.width))
+                        let pxH = mode?.pixelHeight ?? max(64, Int(bounds.height))
+                        let scale = bounds.width > 0 ? max(1.0, Double(pxW) / Double(bounds.width)) : 2.0
+                        return SavedPhysicalDisplay(
+                            displayID: id,
+                            origin: bounds.origin,
+                            pixelWidth: pxW,
+                            pixelHeight: pxH,
+                            scaleFactor: scale,
+                            isPrimary: id == mainID
+                        )
+                    }
             }
         }
-        guard !savedPhysicalOrigins.isEmpty else { return }
+        guard !savedPhysicalDisplays.isEmpty else { return false }
 
-        let minPhysicalX = savedPhysicalOrigins.map { $0.origin.x }.min() ?? 0
+        if _physicalDisplaysDisabled {
+            return true
+        }
+
+        if disablePhysicalDisplays, let configureEnabled = Self.configureDisplayEnabledFn {
+            var config: CGDisplayConfigRef?
+            if CGBeginDisplayConfiguration(&config) == .success, let config {
+                CGConfigureDisplayOrigin(config, virtualID, 0, 0)
+                var allSucceeded = true
+                for entry in savedPhysicalDisplays {
+                    if configureEnabled(config, entry.displayID, false) != .success {
+                        allSucceeded = false
+                        break
+                    }
+                }
+                if allSucceeded, CGCompleteDisplayConfiguration(config, .forSession) == .success {
+                    _physicalDisplaysDisabled = true
+                    return true
+                } else {
+                    CGCancelDisplayConfiguration(config)
+                }
+            }
+        }
+
+        // Fallback: keep physical displays enabled but shift them right so virtual display owns (0, 0).
+        let minPhysicalX = savedPhysicalDisplays.map { $0.origin.x }.min() ?? 0
         let shiftX = Double(logicalWidth) - minPhysicalX
 
         var config: CGDisplayConfigRef?
-        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return }
+        guard CGBeginDisplayConfiguration(&config) == .success, let config else { return false }
         CGConfigureDisplayOrigin(config, virtualID, 0, 0)
-        for entry in savedPhysicalOrigins {
+        for entry in savedPhysicalDisplays {
             let newX = Int32((entry.origin.x + shiftX).rounded())
             let newY = Int32(entry.origin.y.rounded())
             CGConfigureDisplayOrigin(config, entry.displayID, newX, newY)
         }
         CGCompleteDisplayConfiguration(config, .forSession)
+        return false
     }
 
     // MARK: - Safe Typed ObjC Runtime Invokers

@@ -5,6 +5,7 @@
 import CoreGraphics
 import CoreMedia
 import CoreVideo
+import Darwin
 import Foundation
 import IOKit.pwr_mgt
 @preconcurrency import ScreenCaptureKit
@@ -51,12 +52,31 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
     var onDeferredResize: (@Sendable (ViewportResizeRequest) -> Void)?
     private var pendingResizeWhileLocked: ViewportResizeRequest?
     private var unlockMonitorTask: Task<Void, Never>?
+    private var screenLockObserver: NSObjectProtocol?
     private var sleepAssertionID: IOPMAssertionID = 0
 
     public var onActiveDisplayChanged: (@Sendable (CGDirectDisplayID) -> Void)?
 
     public override init() {
         super.init()
+        screenLockObserver = DistributedNotificationCenter.default().addObserver(
+            forName: NSNotification.Name("com.apple.screenIsLocked"),
+            object: nil,
+            queue: nil
+        ) { [weak self] _ in
+            guard let self, self.virtualDisplayManager.physicalDisplaysDisabled else { return }
+            // Never leave physical displays disabled when the host locks so loginwindow
+            // always renders the password box on the physical main monitor.
+            Task { [weak self] in
+                try? await self?.selectPhysicalDisplay(0)
+            }
+        }
+    }
+
+    deinit {
+        if let observer = screenLockObserver {
+            DistributedNotificationCenter.default().removeObserver(observer)
+        }
     }
 
     public static func isScreenLocked() -> Bool {
@@ -64,6 +84,23 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
         if let num = dict["CGSSessionScreenIsLocked"] as? NSNumber { return num.boolValue }
         return false
+    }
+
+    private typealias SACLockScreenImmediateFn = @convention(c) () -> Void
+
+    private static let lockScreenFn: SACLockScreenImmediateFn? = {
+        guard let handle = dlopen("/System/Library/PrivateFrameworks/login.framework/Versions/Current/login", RTLD_LAZY),
+              let sym = dlsym(handle, "SACLockScreenImmediate") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SACLockScreenImmediateFn.self)
+    }()
+
+    /// Immediately locks the macOS desktop session (used after a remote viewer disconnects and
+    /// physical displays have been restored).
+    public static func lockScreen() {
+        guard !isScreenLocked() else { return }
+        lockScreenFn?()
     }
 
     public static func hasScreenRecordingPermission() -> Bool {
@@ -83,30 +120,69 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
 
         if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
            !content.displays.isEmpty {
+            let disabledPhysical = virtualDisplayManager.disabledPhysicalDisplays
+            var descriptors: [DisplayDescriptor] = []
+
             let ordered = content.displays.sorted { lhs, rhs in
                 func rank(_ id: UInt32) -> (Int, UInt32) {
                     (id == mainID ? 0 : id == virtualID ? 2 : 1, id)
                 }
                 return rank(lhs.displayID) < rank(rhs.displayID)
             }
-            return ordered.enumerated().map { idx, scDisplay in
+            let liveIDs = Set(ordered.map(\.displayID))
+
+            // Include temporarily disabled physical monitors so the viewer's display picker
+            // can still switch back to any physical display and reflect disabled status.
+            let sortedDisabled = disabledPhysical
+                .filter { !liveIDs.contains($0.displayID) }
+                .sorted { lhs, rhs in
+                    (lhs.isPrimary ? 0 : 1, lhs.displayID) < (rhs.isPrimary ? 0 : 1, rhs.displayID)
+                }
+
+            var physicalIndex = 0
+            for phys in sortedDisabled {
+                physicalIndex += 1
+                let (pixelW, pixelH) = Self.clampCaptureSize(width: phys.pixelWidth, height: phys.pixelHeight)
+                descriptors.append(DisplayDescriptor(
+                    id: phys.displayID,
+                    name: "Display \(physicalIndex)",
+                    width: pixelW,
+                    height: pixelH,
+                    scaleFactor: max(1.0, phys.scaleFactor),
+                    isVirtual: false,
+                    isPrimary: phys.isPrimary,
+                    isActive: false,
+                    isDisabled: true
+                ))
+            }
+
+            for scDisplay in ordered {
                 let mode = CGDisplayCopyDisplayMode(scDisplay.displayID)
                 let rawW = mode?.pixelWidth ?? scDisplay.width
                 let rawH = mode?.pixelHeight ?? scDisplay.height
                 let (pixelW, pixelH) = Self.clampCaptureSize(width: rawW, height: rawH)
                 let scale = scDisplay.width > 0 ? Double(pixelW) / Double(scDisplay.width) : 2.0
                 let isVirtual = (virtualID != nil && scDisplay.displayID == virtualID)
-                return DisplayDescriptor(
+                let name: String
+                if isVirtual {
+                    name = "SwiftDesk Adaptive Display"
+                } else {
+                    physicalIndex += 1
+                    name = "Display \(physicalIndex)"
+                }
+                descriptors.append(DisplayDescriptor(
                     id: scDisplay.displayID,
-                    name: isVirtual ? "SwiftDesk Adaptive Display" : "Display \(idx + 1)",
+                    name: name,
                     width: pixelW,
                     height: pixelH,
                     scaleFactor: max(1.0, scale),
                     isVirtual: isVirtual,
                     isPrimary: scDisplay.displayID == mainID,
-                    isActive: scDisplay.displayID == active
-                )
+                    isActive: scDisplay.displayID == active,
+                    isDisabled: nil
+                ))
             }
+            return descriptors
         }
 
         // Fallback to CoreGraphics active display list if ScreenCaptureKit is still waking up
@@ -163,7 +239,10 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
 
     public func selectPhysicalDisplay(_ id: UInt32) async throws {
         let target = id == 0 ? (virtualDisplayManager.physicalMainID ?? CGMainDisplayID()) : id
-        guard target != virtualDisplayManager.activeDisplayID, CGDisplayIsActive(target) != 0 else {
+        let wasDisabled = virtualDisplayManager.physicalDisplaysDisabled
+        let isKnownDisabled = virtualDisplayManager.disabledPhysicalDisplays.contains { $0.displayID == target }
+        guard target != virtualDisplayManager.activeDisplayID,
+              (CGDisplayIsActive(target) != 0 || isKnownDisabled) else {
             throw ScreenCaptureError.noDisplayAvailable
         }
         let watcher = stateLock.withLock {
@@ -172,6 +251,17 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
             return unlockMonitorTask
         }
         watcher?.cancel()
+
+        if wasDisabled {
+            // Re-enable physical monitors first so WindowServer & ScreenCaptureKit bring target online.
+            virtualDisplayManager.restorePhysicalDisplayLayout()
+            try? await Task.sleep(nanoseconds: 250_000_000)
+            try await startCaptureStream(displayID: target, waitForRequestedDisplay: true)
+            await windowRelocator.restoreWindows()
+            virtualDisplayManager.teardown()
+            return
+        }
+
         // Move capture off the virtual screen before destroying its WindowServer object.
         try await startCaptureStream(displayID: target)
         await restorePhysicalDesktop()
@@ -212,15 +302,19 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
             // Wait for WindowServer + ScreenCaptureKit to publish the newly created virtual display.
             try await startCaptureStream(displayID: result.displayID, waitForRequestedDisplay: true)
 
-            // Snapshot exact physical-display window frames BEFORE promoting the virtual display
-            // to Main Display (0, 0), so disconnect restores every window to its original coordinates.
+            // Snapshot exact physical-display window frames BEFORE disabling physical displays or
+            // promoting the virtual display to (0, 0), so disconnect restores original coordinates.
             if !virtualDisplayManager.hasPromotedPrimary {
                 await windowRelocator.snapshotOriginalFrames(excluding: result.displayID)
             }
-            virtualDisplayManager.promoteToPrimary(virtualID: result.displayID, logicalWidth: result.logicalWidth)
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            _ = virtualDisplayManager.isolateToVirtualDisplay(
+                virtualID: result.displayID,
+                logicalWidth: result.logicalWidth,
+                disablePhysicalDisplays: true
+            )
+            try? await Task.sleep(nanoseconds: 180_000_000)
 
-            // Relocate running application windows onto the virtual display and fit oversized ones.
+            // Fit any oversized 4K/2K windows cleanly inside the virtual display viewport.
             await windowRelocator.relocateWindows(to: result.displayID)
             return ViewportResizeAck(
                 requestID: request.requestID,
@@ -323,10 +417,11 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
 
     private func restorePhysicalDesktop() async {
         if virtualDisplayManager.activeDisplayID != nil {
+            let wasDisabled = virtualDisplayManager.physicalDisplaysDisabled
             // Restore physical display arrangement first so original 4K/2K coordinates are valid,
             // then return moved windows to their saved physical frames, then destroy virtual display.
             virtualDisplayManager.restorePhysicalDisplayLayout()
-            try? await Task.sleep(nanoseconds: 150_000_000)
+            try? await Task.sleep(nanoseconds: wasDisabled ? 350_000_000 : 150_000_000)
             await windowRelocator.restoreWindows()
             virtualDisplayManager.teardown()
         }
