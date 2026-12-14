@@ -263,6 +263,8 @@ final class CoreClient: ObservableObject {
     var onFileProgress: ((ClipboardFileProgress) -> Void)?
     private var fileStatus: ClipboardFileProgress?
     private var upload: Task<Void, Never>?
+    private var fileCancellation: Task<Void, Never>?
+    private var uploadPaths: [String] = []
     private var pasteAfterUpload = false
     var onRemoteClipboardFiles: (() -> Void)?
     var onConnected: (() -> Void)?
@@ -504,6 +506,7 @@ final class CoreClient: ObservableObject {
             },
             receive: { ClipboardPolicy.writeFiles($0, to: .general) },
             copiedFiles: {
+                guard permissions[IncomingPermission.keyboard.rawValue] == true else { return Task { [] } }
                 let before = NSPasteboard.general.changeCount
                 return Task { @MainActor in
                     for _ in 0..<15 {
@@ -1043,6 +1046,7 @@ final class CoreClient: ObservableObject {
     private func clearSession() {
         upload?.cancel()
         upload = nil
+        uploadPaths = []
         fileStatus = nil
         pasteAfterUpload = false
         remoteInputAllowed = true
@@ -1191,18 +1195,24 @@ final class CoreClient: ObservableObject {
         })
     }
 
-    func pushClipboardFiles(_ paths: [String], paste: Bool = false) {
+    @discardableResult
+    func pushClipboardFiles(_ paths: [String], paste: Bool = false) -> Bool {
         guard let client = activeClient, sessionReady, clipboardMode.allowsOutgoing,
-              clipboardFileSyncEnabled, remoteFileTransferAllowed, !paths.isEmpty, upload == nil else { return }
+              clipboardFileSyncEnabled, remoteFileTransferAllowed, !paths.isEmpty, upload == nil else { return false }
+        let cancellation = fileCancellation
+        uploadPaths = paths
         pasteAfterUpload = paste
         upload = Task { [weak self] in
             defer {
                 if !Task.isCancelled, self?.activeClient === client {
                     self?.upload = nil
+                    self?.uploadPaths = []
                     self?.pasteAfterUpload = false
                 }
             }
             do {
+                await cancellation?.value
+                try Task.checkCancellation()
                 try await client.sendFiles(paths.map { URL(fileURLWithPath: $0) })
                 guard !Task.isCancelled, let self, self.activeClient === client else { return }
                 if self.pasteAfterUpload { self.pasteFiles(client) }
@@ -1210,10 +1220,15 @@ final class CoreClient: ObservableObject {
                 if !Task.isCancelled { self?.log("File transfer: " + error.localizedDescription) }
             }
         }
+        return true
     }
 
-    func deferFilePasteIfNeeded() -> Bool {
+    func deferFilePasteIfNeeded(_ paths: [String]) -> Bool {
         guard upload != nil else { return false }
+        if uploadPaths != paths {
+            cancelClipboardFilePaste()
+            return false
+        }
         pasteAfterUpload = true
         return true
     }
@@ -1229,8 +1244,15 @@ final class CoreClient: ObservableObject {
     func cancelClipboardFilePaste() {
         upload?.cancel()
         upload = nil
+        uploadPaths = []
         pasteAfterUpload = false
-        if let client = activeClient { Task { await client.cancelFiles() } }
+        if let client = activeClient {
+            let previous = fileCancellation
+            fileCancellation = Task {
+                await previous?.value
+                await client.cancelFiles()
+            }
+        }
     }
 
     @discardableResult

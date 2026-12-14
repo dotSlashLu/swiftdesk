@@ -195,6 +195,7 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var isAuthenticated = false
     private var filePipe: FilePipe?
     private let rate = AdaptiveVideoRate()
+    private var displayWorker: Task<Void, Never>?
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoSendQueue = AsyncPacketSender<VideoPacket>(capacity: 4)
@@ -261,6 +262,9 @@ private final class ActivePeerSession: @unchecked Sendable {
         aud?.close()
         tunnel.close()
         for t in runningTasks { t.cancel() }
+        let worker = lock.withLock { displayWorker }
+        worker?.cancel()
+        await worker?.value
         await config.frameSource.stop()
         onFinished(id)
     }
@@ -298,6 +302,10 @@ private final class ActivePeerSession: @unchecked Sendable {
                     return pipe
                 }
                 guard let pipe else { channel.close(); return }
+                // The control stream may overtake the bulk stream. Confirm attachment
+                // before the viewer can dispatch the first remote copy shortcut.
+                do { try await channel.writeRaw(Data([StreamKind.bulk.rawValue])) }
+                catch { pipe.close(); return }
                 await pipe.read()
             }
         } catch {
@@ -555,12 +563,15 @@ private final class ActivePeerSession: @unchecked Sendable {
                 requests.continuation.yield(.viewportResize(request))
             }
             #endif
-            trackTask(Task { [weak self] in
+            let worker = Task { [weak self] in
                 await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
                     guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
                     try await channel.sendControl(message)
                 }
-            })
+            }
+            lock.withLock {
+                if stopped { worker.cancel() } else { displayWorker = worker }
+            }
             let feedback = rate
             trackTask(Task { [weak self] in
                 await feedback.monitor(encoder: encoder, updateFPS: { fps in
@@ -608,12 +619,10 @@ private func processDisplayRequests(
     }
 }
 
-/// Bounded low-latency packet queue that drops stale non-keyframes under backpressure
-/// so interactive remote desktop sessions stay snappy rather than building latency buffers.
+/// A bounded queue keeps recent packets. Video pumps request a keyframe after a gap.
 private final class AsyncPacketSender<Element: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: AsyncStream<Element>.Continuation?
-
 
     let stream: AsyncStream<Element>
 
@@ -660,6 +669,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     #endif
     private var filePipe: FilePipe?
     private let rate = AdaptiveVideoRate()
+    private var displayWorker: Task<Void, Never>?
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoQueue = AsyncPacketSender<VideoPacket>(capacity: 3)
@@ -714,6 +724,9 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         enc?.invalidate()
         tunnel.close()
         for t in running { t.cancel() }
+        let worker = lock.withLock { displayWorker }
+        worker?.cancel()
+        await worker?.value
         await config.frameSource.stop()
         onFinished(id)
     }
@@ -967,11 +980,14 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
                 requests.continuation.yield(.viewportResize(request))
             }
             #endif
-            trackTask(Task { [weak self] in
+            let worker = Task { [weak self] in
                 await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
                     try await self?.sendControl(message)
                 }
-            })
+            }
+            lock.withLock {
+                if stopped { worker.cancel() } else { displayWorker = worker }
+            }
             let feedback = rate
             trackTask(Task { [weak self] in
                 await feedback.monitor(encoder: encoder, updateFPS: { fps in

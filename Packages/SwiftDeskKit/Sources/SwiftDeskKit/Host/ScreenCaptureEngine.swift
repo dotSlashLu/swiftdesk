@@ -182,13 +182,13 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         // Creating or switching to a virtual display while locked shows only a bare wallpaper.
         // Defer adaptive virtual-display creation until the Mac unlocks.
         if Self.isScreenLocked() {
+            // A previously promoted virtual display can still be the system main display.
+            try? await selectPhysicalDisplay(0)
             let (curW, curH, curScale) = stateLock.withLock { () -> (Int, Int, Double) in
                 self.pendingResizeWhileLocked = request
                 return (self.currentCaptureWidth, self.currentCaptureHeight, Double(self.currentScalePercent) / 100.0)
             }
             startUnlockWatcherIfNeeded()
-            // Make sure capture stays on the physical main display where loginwindow shows the password box.
-            try? await startCaptureStream(displayID: CGMainDisplayID())
             return ViewportResizeAck(
                 requestID: request.requestID,
                 accepted: true,

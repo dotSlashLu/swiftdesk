@@ -465,8 +465,9 @@ final class ClipboardBridge: ObservableObject {
               core.clipboardMode.allowsOutgoing, core.remoteClipboardAllowed
         else { return false }
         if core.clipboardFileSyncEnabled && core.remoteFileTransferAllowed,
+           pasteboard.types?.contains(.fileURL) == true,
            case .files(let paths) = ClipboardPolicy.inspect(pasteboard: pasteboard) {
-            if core.deferFilePasteIfNeeded() { return true }
+            if core.deferFilePasteIfNeeded(paths) { return true }
             if lastObservedChangeCount != pasteboard.changeCount || filePasteNeedsUpload {
                 lastObservedChangeCount = pasteboard.changeCount
                 filePasteNeedsUpload = false
@@ -481,8 +482,7 @@ final class ClipboardBridge: ObservableObject {
     func dropFiles(_ urls: [URL]) -> Bool {
         guard let core, core.sessionReady, core.clipboardMode.allowsOutgoing,
               core.clipboardFileSyncEnabled, core.remoteFileTransferAllowed, !urls.isEmpty else { return false }
-        core.pushClipboardFiles(urls.map(\.path), paste: true)
-        return true
+        return core.pushClipboardFiles(urls.map(\.path), paste: true)
     }
 
     /// Explicit user action ("Send Local Clipboard Now" or "Send Once" for a protected secret).
@@ -567,7 +567,7 @@ final class ClipboardBridge: ObservableObject {
             showNotice(.oversized(megabytes: mb), duration: .seconds(3.5))
         case .files(let paths):
             guard core.clipboardFileSyncEnabled && core.remoteFileTransferAllowed else { return }
-            core.pushClipboardFiles(paths)
+            if !core.pushClipboardFiles(paths) { filePasteNeedsUpload = true }
         case .items(let items):
             guard core.remoteClipboardAllowed else { return }
             core.pushClipboard(items)

@@ -4,6 +4,15 @@ import XCTest
 
 @MainActor
 final class ClipboardBridgeTests: XCTestCase {
+    func testReceivedFileURLsAreReadableAndNeverEchoed() {
+        let board = makeUniquePasteboard()
+        let files = [URL(fileURLWithPath: "/tmp/测试 1.png"), URL(fileURLWithPath: "/tmp/2.txt")]
+        XCTAssertTrue(ClipboardPolicy.writeFiles(files, to: board))
+        XCTAssertEqual(ClipboardPolicy.inspect(pasteboard: board), .remoteOwned)
+        let urls = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]
+        XCTAssertEqual(urls, files)
+    }
+
     private func makeUniquePasteboard() -> NSPasteboard {
         let pb = NSPasteboard.withUniqueName()
         addTeardownBlock { pb.releaseGlobally() }

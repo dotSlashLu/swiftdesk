@@ -109,6 +109,14 @@ struct ContentView: View {
             )
     }
 
+    private var sessionTitle: String {
+        let host = core.peerHostname.isEmpty ? core.peerID : core.peerHostname
+        guard let display = core.displays.first(where: { $0.id == core.remoteDisplayState?.current }),
+              core.displays.count > 1 else { return host }
+        let title = display.isVirtual ? l10n("Fit to window") : display.isPrimary ? l10n("Main physical display") : display.name
+        return "\(host) · \(title)"
+    }
+
     private var waitingForSession: Bool {
         !core.passwordRequested && core.connectionState != "error" && core.hasRemoteSession
     }
@@ -151,7 +159,7 @@ struct ContentView: View {
                             VStack(spacing: 6) {
                                 SessionTopBar(
                                     controller: topBar,
-                                    hostTitle: core.peerHostname.isEmpty ? core.peerID : core.peerHostname,
+                                    hostTitle: sessionTitle,
                                     connectionHelp: l10n.message(core.connectionMessage),
                                     isSessionReady: core.sessionReady,
                                     isFullScreen: windowChrome.isFullScreen,

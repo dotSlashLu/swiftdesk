@@ -186,6 +186,11 @@ public final class SwiftDeskClient: @unchecked Sendable {
 
         if let files = config.files, result.negotiated.fileTransferAccepted == true {
             let channel = try await tunnel.openStream(kind: .bulk, maxFrameBytes: FileTransfer.maxFrame)
+            guard try await channel.readStreamKind() == .bulk else {
+                channel.close()
+                tunnel.close()
+                throw FileTransferError.refused
+            }
             let pipe = FilePipe(files, channel: channel) { try await channel.sendFrame($0) }
             let reader = Task { await pipe.read() }
             lock.withLock {
