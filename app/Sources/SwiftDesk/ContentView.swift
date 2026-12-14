@@ -83,7 +83,7 @@ struct ContentView: View {
     @State private var remoteViewSize: CGSize = .zero
     @State private var viewportTask: Task<Void, Never>?
     @State private var requestedViewport: ViewportRequest?
-    @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.standard
+    @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.defaultPreset
     @AppStorage(RetinaSharpness.storageKey) private var retinaSharpness = RetinaSharpness.auto
     @AppStorage(StreamImageQuality.storageKey) private var imageQuality = StreamImageQuality.balanced
     @AppStorage(RemoteAudioPreference.storageKey) private var defaultRemoteAudioEnabled = RemoteAudioPreference.defaultValue
@@ -825,7 +825,7 @@ struct ContentView: View {
     /// Explicit switches (selecting Fit, Retry, resolution preset, initial connect) fire immediately.
     private func requestViewport(immediate: Bool = false) {
         guard selectedDisplay == .adaptive, core.sessionReady, let session = core.sessionID,
-              let target = adaptiveResolution.viewportSize(for: remoteViewSize, displayScale: displayScale) else { return }
+              let target = adaptiveResolution.viewportSize(for: remoteViewSize) else { return }
         let scale = max(1, displayScale)
         let physSize = CGSize(
             width: (remoteViewSize.width * scale).rounded(),

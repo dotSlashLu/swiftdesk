@@ -9,24 +9,27 @@ enum AdaptiveResolution: String, CaseIterable {
     case moreSpace = "high"
 
     static let storageKey = "bandwidthProfile"
+    static let defaultPreset = Self.largeText
 
-    private var longestSide: CGFloat {
+    // Logical widths of the five macOS HiDPI presets used by the 4K reference display.
+    private var referenceWidth: CGFloat {
         switch self {
-        case .largerText: 1024
-        case .largeText: 1280
-        case .standard: 1440
-        case .smallText: 1920
-        case .moreSpace: 2560
+        case .largerText: 1504
+        case .largeText: 1920
+        case .standard: 2304
+        case .smallText: 2560
+        case .moreSpace: 3008
         }
     }
 
-    func viewportSize(for viewport: CGSize, displayScale: CGFloat) -> CGSize? {
+    func viewportSize(for viewport: CGSize) -> CGSize? {
         guard viewport.width.isFinite, viewport.height.isFinite,
               viewport.width > 1, viewport.height > 1 else { return nil }
+        // Keep the fourth preset at 2048 points and match the reference's relative steps.
+        let normalizedWidth = 2048 * referenceWidth / Self.smallText.referenceWidth
+        let longestSideInPoints = (normalizedWidth / 2).rounded() * 2
         let longest = max(viewport.width, viewport.height)
-        // More Space can use the full backing resolution of a large Retina window.
-        let target = self == .moreSpace ? max(longestSide, longest * displayScale) : longestSide
-        let scale = target / longest
+        let scale = longestSideInPoints / longest
         return CGSize(width: (viewport.width * scale).rounded(), height: (viewport.height * scale).rounded())
     }
 
@@ -41,13 +44,7 @@ enum AdaptiveResolution: String, CaseIterable {
     }
 
     fileprivate var previewFontSize: CGFloat {
-        switch self {
-        case .largerText: 24
-        case .largeText: 21
-        case .standard: 18
-        case .smallText: 15
-        case .moreSpace: 12
-        }
+        15 * Self.smallText.referenceWidth / referenceWidth
     }
 }
 

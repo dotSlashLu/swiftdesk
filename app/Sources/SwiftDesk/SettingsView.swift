@@ -64,7 +64,7 @@ struct SettingsView: View {
     @State private var passwordSaved = false
     @State private var settingPassword = false
     @State private var changingApproval = false
-    @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.standard
+    @AppStorage(AdaptiveResolution.storageKey) private var adaptiveResolution = AdaptiveResolution.defaultPreset
     @AppStorage(RetinaSharpness.storageKey) private var retinaSharpness = RetinaSharpness.auto
     @AppStorage(StreamImageQuality.storageKey) private var imageQuality = StreamImageQuality.balanced
     @AppStorage(RemoteAudioPreference.storageKey) private var defaultRemoteAudioEnabled = RemoteAudioPreference.defaultValue

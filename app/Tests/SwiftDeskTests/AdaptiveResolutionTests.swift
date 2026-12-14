@@ -2,33 +2,35 @@ import XCTest
 @testable import SwiftDesk
 
 final class AdaptiveResolutionTests: XCTestCase {
-    func testFivePresetsIncreaseResolutionOnTheSameWindow() throws {
+    func testFivePresetsFollowTheMacOS4KReferenceSpacing() throws {
         let viewport = CGSize(width: 960, height: 600)
         let sizes = try AdaptiveResolution.allCases.map { option in
-            try XCTUnwrap(option.viewportSize(for: viewport, displayScale: 1))
+            try XCTUnwrap(option.viewportSize(for: viewport))
         }
 
         XCTAssertEqual(sizes, [
-            CGSize(width: 1024, height: 640),
-            CGSize(width: 1280, height: 800),
-            CGSize(width: 1440, height: 900),
-            CGSize(width: 1920, height: 1200),
-            CGSize(width: 2560, height: 1600),
+            CGSize(width: 1204, height: 753),
+            CGSize(width: 1536, height: 960),
+            CGSize(width: 1844, height: 1153),
+            CGSize(width: 2048, height: 1280),
+            CGSize(width: 2406, height: 1504),
         ])
     }
 
     func testPresetFollowsPortraitWindowAspectRatio() {
         let viewport = CGSize(width: 720, height: 960)
 
-        XCTAssertEqual(AdaptiveResolution.smallText.viewportSize(for: viewport, displayScale: 2),
-                       CGSize(width: 1440, height: 1920))
+        XCTAssertEqual(AdaptiveResolution.smallText.viewportSize(for: viewport),
+                       CGSize(width: 1536, height: 2048))
     }
 
-    func testMoreSpaceUsesNativePixelsOnLargeRetinaWindows() {
-        let viewport = CGSize(width: 2304, height: 1440)
+    func testRightmostPresetsKeepTheirSpacingInALargeWindow() {
+        let viewport = CGSize(width: 3072, height: 1920)
 
-        XCTAssertEqual(AdaptiveResolution.moreSpace.viewportSize(for: viewport, displayScale: 2),
-                       CGSize(width: 4608, height: 2880))
+        XCTAssertEqual(AdaptiveResolution.smallText.viewportSize(for: viewport),
+                       CGSize(width: 2048, height: 1280))
+        XCTAssertEqual(AdaptiveResolution.moreSpace.viewportSize(for: viewport),
+                       CGSize(width: 2406, height: 1504))
     }
 
     func testExistingBandwidthOptionsLoadAsResolutionPresets() {
