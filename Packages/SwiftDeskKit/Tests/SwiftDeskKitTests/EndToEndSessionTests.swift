@@ -6,6 +6,12 @@ import XCTest
 @testable import SwiftDeskKit
 
 final class EndToEndSessionTests: XCTestCase {
+    func testBonjourRequiresExplicitOptIn() {
+        let config = SwiftDeskHostConfiguration(identity: DeviceIdentity(), hostName: "Mac",
+                                                frameSource: SyntheticFrameSource(width: 640, height: 360))
+        XCTAssertFalse(config.advertiseBonjour)
+    }
+
     func testFullQUICLoopbackSessionHEVCInputAndAdaptiveResize() async throws {
         let hostID = DeviceIdentity()
         let clientID = DeviceIdentity()

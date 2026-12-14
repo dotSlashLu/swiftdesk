@@ -23,7 +23,7 @@
 "Add Your First Mac" = "最初の Mac を追加";
 "Adds keyboard input at the macOS lock and login screens." = "macOS のロック画面とログイン画面でキーボード入力を可能にします。";
 "Administrator approval to install the helper" = "ヘルパーのインストールには管理者の承認が必要";
-"Advertise this Mac on the local network" = "ローカルネットワークでこの Mac を公開";
+"Discover Macs and advertise this Mac" = "Mac を検出し、この Mac を公開";
 "After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "「システム設定」で SwiftDesk を許可してから、もう一度確認してください。まだ有効にならない場合は、ホストサービスを再起動してください。設定の進行状況は保存されます。";
 "After enabling the helper in System Settings, check again. If it still needs access, restart the helper." = "「システム設定」でヘルパーを許可して、もう一度確認してください。まだアクセスできない場合は、ヘルパーを再起動してください。";
 "All" = "すべて";

@@ -34,8 +34,7 @@ targets:
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_NSLocalNetworkUsageDescription: SwiftDesk discovers and connects to your Macs on the local network.
-        INFOPLIST_KEY_NSBonjourServices:
-          - _swiftdesk._udp
+        INFOPLIST_FILE: ../../mobile/Info.plist
         ENABLE_DEBUG_DYLIB: NO
   SwiftDeskMobileUITests:
     type: bundle.ui-testing

@@ -202,8 +202,21 @@ final class MobileSession: ObservableObject {
         let keyURL = appSupport.appendingPathComponent("SwiftDesk/mobile-identity.key")
         self.identity = (try? DeviceIdentity.loadOrCreate(at: keyURL)) ?? DeviceIdentity()
 
+    }
+
+    private var browserGeneration = UUID()
+
+    func setLANDiscovery(_ enabled: Bool) {
+        guard enabled != (bonjourBrowser != nil) else { return }
+        let generation = UUID()
+        browserGeneration = generation
+        bonjourBrowser?.stop()
+        bonjourBrowser = nil
+        discoveredHosts = []
+        guard enabled else { return }
         let browser = BonjourHostBrowser { [weak self] hosts in
             Task { @MainActor in
+                guard self?.browserGeneration == generation else { return }
                 self?.discoveredHosts = hosts
             }
         }
@@ -357,11 +370,12 @@ final class MobileSession: ObservableObject {
                 var directEndpoint: NWEndpoint?
                 var useRelay: RelayServerConfiguration?
 
+                var discoveredID: String?
                 if !ctx.forceRelay, let bonjour = self.discoveredHosts.first(where: {
-                    $0.deviceID.caseInsensitiveCompare(ctx.address) == .orderedSame ||
-                    $0.name.caseInsensitiveCompare(ctx.address) == .orderedSame
+                    $0.deviceID.caseInsensitiveCompare(ctx.address) == .orderedSame
                 }) {
                     directEndpoint = bonjour.endpoint
+                    discoveredID = bonjour.deviceID
                 } else if looksLikeDeviceID(ctx.address) || ctx.forceRelay {
                     guard let relayConfig else {
                         throw RelayTransportError.protocolError("Configure your SwiftDesk Relay server in Settings to connect by Device ID.")
@@ -393,6 +407,7 @@ final class MobileSession: ObservableObject {
                         identity: self.identity,
                         clientName: deviceName,
                         password: ctx.password,
+                        expectedHostDeviceID: discoveredID,
                         preferences: prefs
                     )
                 )

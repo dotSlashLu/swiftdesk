@@ -62,6 +62,28 @@ struct HomeView: View {
                             WorkspaceHeading(title: l10n("A little closer to every Mac."),
                                              subtitle: l10n("Find the device ID under Share This Mac on the remote device."))
                             connectionCard
+                            if !core.discoveredHosts.isEmpty {
+                                DeskCard {
+                                    VStack(alignment: .leading, spacing: 12) {
+                                        Text(l10n("Local network discovery")).font(DeskStyle.sectionTitle)
+                                        ForEach(core.discoveredHosts) { host in
+                                            Button {
+                                                if peerID != host.deviceID { password = "" }
+                                                peerID = host.deviceID
+                                                forceRelay = false
+                                                connect()
+                                            } label: {
+                                                HStack {
+                                                    Label(host.name, systemImage: "desktopcomputer").lineLimit(1)
+                                                    Spacer()
+                                                    Text(host.deviceID).font(DeskStyle.detail.monospaced()).foregroundStyle(.secondary)
+                                                    Image(systemName: "arrow.up.right").foregroundStyle(DeskStyle.accent)
+                                                }.contentShape(Rectangle())
+                                            }.buttonStyle(.plain).disabled(!core.connected || waitingForSession)
+                                        }
+                                    }
+                                }
+                            }
                             savedMacs
                         case .host:
                             if hostingPaused {

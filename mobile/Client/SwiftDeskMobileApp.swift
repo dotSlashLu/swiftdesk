@@ -76,6 +76,9 @@ private struct MobileRootView: View {
             }
             if clientID.isEmpty { clientID = UUID().uuidString }
         }
+        .onChange(of: prefs.lanDiscoveryEnabled, initial: true) { _, enabled in
+            session.setLANDiscovery(enabled)
+        }
         .onChange(of: session.phase) { _, phase in
             if phase == .awaitingFrame {
                 let target = activeAddress.isEmpty ? address : activeAddress
@@ -509,6 +512,28 @@ private struct MobileRootView: View {
 
     private var savedHostsPanel: some View {
         VStack(alignment: .leading, spacing: 16) {
+            if prefs.lanDiscoveryEnabled && !session.discoveredHosts.isEmpty {
+                Text("Local Network").font(.headline)
+                ForEach(session.discoveredHosts) { host in
+                    Button {
+                        if address != host.deviceID { password = "" }
+                        address = host.deviceID
+                        forceRelay = false
+                        if password.isEmpty { focus = .password } else { connect() }
+                    } label: {
+                        HStack {
+                            Image(systemName: "desktopcomputer")
+                            VStack(alignment: .leading) {
+                                Text(host.name).lineLimit(1)
+                                Text(host.deviceID).font(.caption.monospaced()).foregroundStyle(.secondary)
+                            }
+                            Spacer()
+                            Image(systemName: "arrow.up.right")
+                        }.contentShape(Rectangle())
+                    }.buttonStyle(.plain).disabled(session.phase == .connecting)
+                }
+                Divider()
+            }
             HStack(spacing: 10) {
                 Text("Saved Macs")
                     .font(.headline.weight(.semibold))

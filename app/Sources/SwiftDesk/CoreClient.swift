@@ -119,7 +119,7 @@ struct NetworkSettings: Equatable {
     var disableUDP = false
     var directAccessEnabled = true
     var directAccessPort = ""
-    var lanDiscoveryEnabled = true
+    var lanDiscoveryEnabled = false
 
     var trimmedDirectAccessPort: String {
         directAccessPort.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -280,6 +280,7 @@ final class CoreClient: ObservableObject {
     private var hostCaptureEngine: ScreenCaptureEngine?
     private let inputInjector = InputInjector()
     private let hostClipboard = SystemClipboardBridge()
+    private var browserGeneration = UUID()
     private var bonjourBrowser: BonjourHostBrowser?
 
     private var activeClient: SwiftDeskClient?
@@ -398,7 +399,7 @@ final class CoreClient: ObservableObject {
 
         let incomingEnabled = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
         let directEnabled = defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true
-        let lanEnabled = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? true
+        let lanEnabled = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
         directAccessEnabled = directEnabled
         directAccessPort = defaults.string(forKey: Keys.directAccessPort) ?? ""
 
@@ -425,6 +426,7 @@ final class CoreClient: ObservableObject {
         closeSession()
         bonjourBrowser?.stop()
         bonjourBrowser = nil
+        discoveredHosts = []
         let host = hostServer
         hostServer = nil
         Task { await host?.stop() }
@@ -455,9 +457,11 @@ final class CoreClient: ObservableObject {
 
     private func startBonjourBrowser() {
         bonjourBrowser?.stop()
+        let generation = UUID()
+        browserGeneration = generation
         let browser = BonjourHostBrowser { [weak self] hosts in
             Task { @MainActor in
-                guard let self else { return }
+                guard let self, self.bonjourBrowser != nil, self.browserGeneration == generation else { return }
                 // Filter out our own Mac's advertisement.
                 self.discoveredHosts = hosts.filter { $0.deviceID != self.identity.deviceID }
             }
@@ -476,7 +480,7 @@ final class CoreClient: ObservableObject {
         await stopHostServer()
         let portString = (defaults.string(forKey: Keys.directAccessPort) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         let desiredPort = UInt16(portString) ?? SwiftDeskProtocol.defaultPort
-        let lanDiscovery = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? true
+        let lanDiscovery = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
         let effectivePassword = currentHostPassword()
         let relayConfig = configuredRelay()
 
@@ -770,7 +774,7 @@ final class CoreClient: ObservableObject {
             disableUDP: false,
             directAccessEnabled: defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true,
             directAccessPort: defaults.string(forKey: Keys.directAccessPort) ?? "",
-            lanDiscoveryEnabled: defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? true
+            lanDiscoveryEnabled: defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
         )
         directAccessEnabled = settings.directAccessEnabled
         directAccessPort = settings.trimmedDirectAccessPort
@@ -873,6 +877,7 @@ final class CoreClient: ObservableObject {
                 var useRelayConfig: RelayServerConfiguration?
                 var effectivePassword = password
 
+                var discoveredID: String?
                 if trimmedPeer.lowercased() == "mock" {
                     let mockIdentity = DeviceIdentity()
                     let mockHost = SwiftDeskHost(
@@ -890,10 +895,10 @@ final class CoreClient: ObservableObject {
                     targetEndpoint = .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
                     effectivePassword = ""
                 } else if !forceRelay, let bonjourMatch = self.discoveredHosts.first(where: {
-                    $0.deviceID.caseInsensitiveCompare(trimmedPeer) == .orderedSame ||
-                    $0.name.caseInsensitiveCompare(trimmedPeer) == .orderedSame
+                    $0.deviceID.caseInsensitiveCompare(trimmedPeer) == .orderedSame
                 }) {
                     targetEndpoint = bonjourMatch.endpoint
+                    discoveredID = bonjourMatch.deviceID
                 } else if looksLikeDeviceID(trimmedPeer) || forceRelay {
                     guard let relayCfg = self.configuredRelay() else {
                         throw CoreError.requestFailed("Configure your SwiftDesk Relay server in Settings → Network to connect by Device ID.")
@@ -908,6 +913,7 @@ final class CoreClient: ObservableObject {
                         identity: self.identity,
                         clientName: Host.current().localizedName ?? "SwiftDesk Mac",
                         password: effectivePassword,
+                        expectedHostDeviceID: discoveredID,
                         preferences: prefs
                     )
                 )

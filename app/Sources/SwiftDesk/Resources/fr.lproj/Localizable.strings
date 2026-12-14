@@ -23,7 +23,7 @@
 "Add Your First Mac" = "Ajouter votre premier Mac";
 "Adds keyboard input at the macOS lock and login screens." = "Permet la saisie au clavier sur les écrans de verrouillage et d’ouverture de session macOS.";
 "Administrator approval to install the helper" = "Autorisation administrateur pour installer l’assistant";
-"Advertise this Mac on the local network" = "Rendre ce Mac détectable sur le réseau local";
+"Discover Macs and advertise this Mac" = "Détecter les Mac et publier ce Mac";
 "After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "Après avoir autorisé SwiftDesk dans Réglages Système, vérifiez à nouveau. Si l’accès reste inactif, redémarrez le service hôte. Votre progression est enregistrée.";
 "After enabling the helper in System Settings, check again. If it still needs access, restart the helper." = "Après avoir autorisé l’assistant dans Réglages Système, vérifiez à nouveau. Si l’accès manque toujours, redémarrez l’assistant.";
 "All" = "Tous";

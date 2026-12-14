@@ -240,6 +240,7 @@ struct MobileSavedHost: Codable, Equatable, Identifiable {
 
 @MainActor
 final class MobilePreferences: ObservableObject {
+    @Published var lanDiscoveryEnabled: Bool { didSet { defaults.set(lanDiscoveryEnabled, forKey: Keys.lanDiscovery) } }
     @Published var server: MobileServerConfig { didSet { persistServer() } }
     @Published var adaptiveResolution: MobileAdaptiveResolution { didSet { defaults.set(adaptiveResolution.rawValue, forKey: Keys.adaptiveResolution) } }
     @Published var hiDPIMode: MobileHiDPIMode { didSet { defaults.set(Int(hiDPIMode.rawValue), forKey: Keys.hiDPIMode) } }
@@ -256,6 +257,7 @@ final class MobilePreferences: ObservableObject {
     private let defaults: UserDefaults
 
     private enum Keys {
+        static let lanDiscovery = "mobile.network.lanDiscovery"
         static let server = "mobile.serverConfig.v1"
         static let adaptiveResolution = "mobile.adaptiveResolution.v1"
         static let hiDPIMode = "mobile.hiDPIMode.v1"
@@ -272,6 +274,7 @@ final class MobilePreferences: ObservableObject {
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
+        lanDiscoveryEnabled = defaults.bool(forKey: Keys.lanDiscovery)
         if let data = defaults.data(forKey: Keys.server),
            let decoded = try? JSONDecoder().decode(MobileServerConfig.self, from: data) {
             server = decoded

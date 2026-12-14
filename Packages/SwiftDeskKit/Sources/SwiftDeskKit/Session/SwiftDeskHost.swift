@@ -26,7 +26,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
         port: UInt16 = SwiftDeskProtocol.defaultPort,
         password: String? = nil,
         trustedClientPublicKeys: Set<Data> = [],
-        advertiseBonjour: Bool = true,
+        advertiseBonjour: Bool = false,
         relay: RelayServerConfiguration? = nil,
         onRelayStatusChange: (@Sendable (Bool, String?) -> Void)? = nil,
         frameSource: HostFrameSource,

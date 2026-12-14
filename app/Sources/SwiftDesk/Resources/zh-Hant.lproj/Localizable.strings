@@ -23,7 +23,7 @@
 "Add Your First Mac" = "加入第一部 Mac";
 "Adds keyboard input at the macOS lock and login screens." = "允許在 macOS 鎖定畫面和登入畫面使用鍵盤。";
 "Administrator approval to install the helper" = "安裝輔助程式需要管理者核准";
-"Advertise this Mac on the local network" = "允許在區域網路中找到此 Mac";
+"Discover Macs and advertise this Mac" = "探索附近的 Mac 並廣播此 Mac";
 "After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "在「系統設定」中啟用 SwiftDesk 後，請再次檢查。如果權限仍未生效，請重新啟動主機服務。設定進度會儲存。";
 "After enabling the helper in System Settings, check again. If it still needs access, restart the helper." = "在「系統設定」中啟用輔助程式後，請再次檢查。如果權限仍未生效，請重新啟動輔助程式。";
 "All" = "全部";

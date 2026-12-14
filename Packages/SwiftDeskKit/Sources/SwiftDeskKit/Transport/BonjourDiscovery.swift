@@ -45,15 +45,15 @@ public final class BonjourHostBrowser: @unchecked Sendable {
         browser.browseResultsChangedHandler = { results, _ in
             var hosts: [DiscoveredHost] = []
             for result in results {
-                guard case let .service(name, type, domain, _) = result.endpoint else { continue }
+                guard case let .service(name, _, _, _) = result.endpoint else { continue }
                 var deviceID = ""
                 if case let .bonjour(txt) = result.metadata, let idValue = txt["device_id"] {
                     deviceID = idValue
                 }
-                let uniqueID = deviceID.isEmpty ? "\(name).\(type).\(domain)" : deviceID
+                guard !deviceID.isEmpty, !hosts.contains(where: { $0.id == deviceID }) else { continue }
                 hosts.append(
                     DiscoveredHost(
-                        id: uniqueID,
+                        id: deviceID,
                         name: name,
                         deviceID: deviceID,
                         endpoint: result.endpoint

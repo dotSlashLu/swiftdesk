@@ -259,7 +259,7 @@ struct SettingsView: View {
             }
 
             SettingsCard(l10n("Local network discovery")) {
-                SettingsToggle(l10n("Advertise this Mac on the local network"), isOn: $network.lanDiscoveryEnabled)
+                SettingsToggle(l10n("Discover Macs and advertise this Mac"), isOn: $network.lanDiscoveryEnabled)
             }
 
             SettingsCard(l10n("Encryption")) {

@@ -40,7 +40,7 @@ bash mobile/build-app.sh iphoneos
 
 ## Connecting to Your Mac
 
-- **Local Network (Bonjour)**: Nearby Macs running SwiftDesk appear automatically on the same Wi-Fi/LAN.
+- **Local Network (Bonjour)**: Off by default. Enable local network discovery on both devices to find nearby Macs and connect over QUIC.
 - **Direct IP / Tailscale / VPN**: Enter a Mac's IP address, hostname, or MagicDNS name (default UDP QUIC port `24800`, or `host:port`).
 - **Open-Source Relay (Roadmap — Phase 3)**: An optional, open-source, zero-knowledge relay (`relay/`) that anyone can self-host via Docker for internet connections behind strict NATs.
 

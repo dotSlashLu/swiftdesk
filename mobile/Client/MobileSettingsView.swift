@@ -9,6 +9,7 @@ struct MobileSettingsView: View {
         NavigationStack {
             Form {
                 Section {
+                    Toggle("Discover Macs on Local Network", isOn: $prefs.lanDiscoveryEnabled)
                     Picker("Network", selection: $prefs.server.useCustomServer) {
                         Text("Direct IP Only").tag(false)
                         Text("Self-Hosted").tag(true)
