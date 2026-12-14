@@ -118,7 +118,7 @@ struct ContentView: View {
     }
 
     private var waitingForSession: Bool {
-        !core.passwordRequested && core.connectionState != "error" && core.hasRemoteSession
+        !core.passwordRequested && core.connectionState != "error" && core.connectionState != "failed" && core.hasRemoteSession
     }
 
     var body: some View {
@@ -347,6 +347,8 @@ struct ContentView: View {
         core.startSession(
             peer: id,
             password: password,
+            rememberPassword: rememberHost,
+            useSavedPassword: rememberHost || hosts.host(for: id) != nil,
             forceRelay: forceRelay,
             audioEnabled: defaultRemoteAudioEnabled,
             clipboardMode: defaultClipboardMode,

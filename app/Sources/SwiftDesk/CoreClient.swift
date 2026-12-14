@@ -531,6 +531,7 @@ final class CoreClient: ObservableObject {
                 port: desiredPort,
                 password: effectivePassword,
                 advertiseBonjour: lanDiscovery,
+                lockScreenOnDisconnect: true,
                 relay: relayConfig,
                 onRelayStatusChange: { [weak self] online, err in
                     Task { @MainActor in
@@ -823,6 +824,8 @@ final class CoreClient: ObservableObject {
     func startSession(
         peer: String,
         password: String,
+        rememberPassword: Bool = false,
+        useSavedPassword: Bool? = nil,
         forceRelay: Bool,
         audioEnabled: Bool = RemoteAudioPreference.defaultValue,
         clipboardMode: ClipboardSyncMode = ClipboardSyncMode.defaultValue,
@@ -830,7 +833,7 @@ final class CoreClient: ObservableObject {
         imageQuality: StreamImageQuality = .balanced,
         targetFPS: Int = 60
     ) {
-        let trimmedPeer = peer.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPeer = SavedHosts.normalize(peer)
         guard !trimmedPeer.isEmpty else {
             lastError = "Enter a Mac address or select a discovered Mac."
             return
@@ -862,6 +865,7 @@ final class CoreClient: ObservableObject {
 
         connectTask = Task { @MainActor [weak self] in
             guard let self else { return }
+            var usedSavedCredential = false
             do {
                 let bitrate = Self.bitrate(for: imageQuality)
                 let clampedFPS = max(15, min(targetFPS, 120))
@@ -907,6 +911,23 @@ final class CoreClient: ObservableObject {
                     useRelayConfig = relayCfg
                 } else {
                     targetEndpoint = try Self.parseEndpoint(trimmedPeer)
+                }
+
+                let isMockPeer = trimmedPeer.lowercased() == "mock"
+                let canLoadSavedPassword = (useSavedPassword ?? rememberPassword) && !isMockPeer
+                let canSavePassword = rememberPassword && !isMockPeer
+                if canLoadSavedPassword, password.isEmpty {
+                    do {
+                        if let saved = try ConnectionCredential.load(for: trimmedPeer) {
+                            effectivePassword = saved.password
+                            if !saved.hostDeviceID.isEmpty {
+                                discoveredID = saved.hostDeviceID
+                            }
+                            usedSavedCredential = true
+                        }
+                    } catch {
+                        self.log("Could not load saved password: \(error.localizedDescription)")
+                    }
                 }
 
                 let client = SwiftDeskClient(
@@ -989,21 +1010,35 @@ final class CoreClient: ObservableObject {
                 self.passwordRequested = false
                 self.lastError = nil
                 self.log("connected to \(info.hostName) (\(info.hostDeviceID)) via \(isRelayPath ? "E2EE Relay" : "Direct QUIC") + HEVC")
+                if canSavePassword, !password.isEmpty {
+                    do {
+                        try ConnectionCredential(password: password, hostDeviceID: info.hostDeviceID).save(for: trimmedPeer)
+                    } catch {
+                        self.log("Could not save the connection password: \(error.localizedDescription)")
+                    }
+                }
                 self.onConnected?()
                 self.startStatsLoop(for: newSessionID, client: client)
             } catch let authErr as AuthHandshakeError {
                 guard self.sessionID == newSessionID else { return }
-                if case .authenticationRejected(let reason) = authErr {
+                switch authErr {
+                case .authenticationRejected(let reason):
                     self.passwordRequested = true
                     self.lastError = LocalizedMessage(reason)
                     self.connectionState = "authentication required"
-                } else {
+                case .unexpectedHostDeviceID where usedSavedCredential:
+                    self.passwordRequested = true
+                    self.lastError = LocalizedMessage(error: authErr)
+                    self.connectionState = "authentication required"
+                default:
+                    self.clearSession()
                     self.lastError = LocalizedMessage(error: authErr)
                     self.connectionState = "failed"
                 }
                 self.log("auth failed: \(authErr.localizedDescription)")
             } catch {
                 guard self.sessionID == newSessionID else { return }
+                self.clearSession()
                 self.lastError = LocalizedMessage(error: error)
                 self.connectionState = "failed"
                 self.log("session failed: \(error.localizedDescription)")
@@ -1279,7 +1314,9 @@ final class CoreClient: ObservableObject {
         remoteDisplayState = RemoteDisplayState(
             current: Int(active?.id ?? 0),
             virtualDisplayID: list.first { $0.isVirtual }?.name ?? "",
-            screenLocked: false, physicalDisplaysDisabled: false, deferred: false
+            screenLocked: false,
+            physicalDisplaysDisabled: list.contains { !$0.isVirtual && $0.isDisabled == true },
+            deferred: false
         )
     }
 

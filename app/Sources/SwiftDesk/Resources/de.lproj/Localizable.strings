@@ -246,6 +246,7 @@
 "Not reachable" = "Nicht erreichbar";
 "Not set" = "Nicht festgelegt";
 "Off" = "Aus";
+"OK" = "OK";
 "On" = "Ein";
 "Open core log" = "Kernprotokoll öffnen";
 "Open Privacy & Security → %@." = "Öffne „Datenschutz & Sicherheit“ → „%@“.";
@@ -316,7 +317,7 @@
 "Direct IP only" = "Nur Direkt-IP";
 "Save" = "Sichern";
 "Save Changes" = "Änderungen sichern";
-"Save the ID or address after a successful connection. Passwords are handled by the core." = "ID oder Adresse nach einer erfolgreichen Verbindung speichern. Passwörter verwaltet der Verbindungsdienst.";
+"After connecting, save this Mac and store its connection password in your keychain." = "Nach erfolgreicher Verbindung diesen Mac speichern und sein Passwort im Schlüsselbund sichern.";
 "Saved IDs and addresses stay on this Mac." = "Gespeicherte IDs und Adressen bleiben auf diesem Mac.";
 "Saved Mac filter" = "Filter für gespeicherte Macs";
 "Saved Macs" = "Gespeicherte Macs";
@@ -373,13 +374,13 @@
 "Temporary or permanent" = "Temporär oder dauerhaft";
 "Temporary password" = "Temporäres Passwort";
 "The connection closed before the remote screen opened." = "Die Verbindung wurde getrennt, bevor der entfernte Bildschirm angezeigt werden konnte.";
-"The connection service manages passwords for saved Macs." = "Der Verbindungsdienst verwaltet die Passwörter für gespeicherte Macs.";
+"Select “Remember this Mac” when connecting to save its password in your keychain." = "Aktiviere beim Verbinden die Option zum Merken dieses Mac, um sein Passwort im Schlüsselbund zu sichern.";
 "The host screen is locked. Unlock it to control apps and move windows." = "Der Host-Bildschirm ist gesperrt. Entsperre ihn, um Apps zu steuern und Fenster zu verschieben.";
 "The host service did not respond. Try again." = "Der Host-Dienst antwortet nicht. Versuche es erneut.";
 "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "Der Host-Dienst wurde nicht neu gestartet. Beende SwiftDesk, öffne es erneut und prüfe die Berechtigungen.";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "Der Host-Dienst wurde nicht gestartet. Prüfe, ob SwiftDesk.app den Verbindungsdienst enthält, und verbinde dich erneut.";
 "The password was rejected. Enter the current password from the host." = "Das Passwort wurde abgelehnt. Gib das aktuelle Passwort des Hosts ein.";
-"The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address." = "Der gespeicherte Name und die Verbindungseinstellungen werden von diesem Mac entfernt. Du kannst das Gerät mit seiner ID oder Adresse erneut hinzufügen.";
+"This removes the saved Mac and its connection password from your keychain." = "Der gespeicherte Mac wird entfernt und sein Verbindungspasswort aus dem Schlüsselbund gelöscht.";
 "The virtual display could not resize" = "Die Größe des virtuellen Bildschirms konnte nicht geändert werden";
 "This ID or address is already saved. Edit the existing Mac from its options menu." = "Diese ID oder Adresse ist bereits gespeichert. Bearbeite den Mac über sein Optionsmenü.";
 "This Mac" = "Dieser Mac";

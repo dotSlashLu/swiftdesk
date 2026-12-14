@@ -43,6 +43,7 @@ struct MobileSettingsView: View {
                                         SecureField("SWIFTDESK_RELAY_TOKEN", text: $prefs.server.publicKey)
                                     }
                                 }
+                                .keyboardType(.asciiCapable)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .font(.body.monospaced())

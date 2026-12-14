@@ -224,8 +224,11 @@ struct SettingsView: View {
                 SettingsDivider()
                 HStack {
                     Text(l10n("Access token")).frame(width: settingsLabelWidth, alignment: .leading)
-                    SecureField(l10n("Optional — SWIFTDESK_RELAY_TOKEN"), text: $network.relayToken)
-                        .textFieldStyle(.roundedBorder)
+                    ConnectionPasswordField(
+                        prompt: l10n("Optional — SWIFTDESK_RELAY_TOKEN"),
+                        text: $network.relayToken,
+                        contentType: nil
+                    )
                 }
             }
 
@@ -392,20 +395,15 @@ struct SettingsView: View {
             }
             SettingsCard(l10n("Permanent password")) {
                 HStack(spacing: 8) {
-                    SecureField(l10n("New permanent password"), text: $newPermanentPassword)
-                        .textFieldStyle(.roundedBorder)
-                        .disabled(settingPassword)
-                    Button(l10n("Set")) {
-                        settingPassword = true
-                        passwordSaved = false
-                        core.setPermanentPassword(newPermanentPassword) { success in
-                            settingPassword = false
-                            guard success else { return }
-                            newPermanentPassword = ""
-                            passwordSaved = true
-                        }
-                    }
-                    .disabled(newPermanentPassword.isEmpty || !core.connected || settingPassword)
+                    ConnectionPasswordField(
+                        prompt: l10n("New permanent password"),
+                        text: $newPermanentPassword,
+                        contentType: .newPassword,
+                        onSubmit: savePermanentPassword
+                    )
+                    .disabled(settingPassword)
+                    Button(l10n("Set"), action: savePermanentPassword)
+                        .disabled(newPermanentPassword.isEmpty || !core.connected || settingPassword)
                     if settingPassword { ProgressView().controlSize(.small) }
                 }
                 .padding(.vertical, 4)
@@ -440,6 +438,18 @@ struct SettingsView: View {
                     .foregroundStyle(.secondary)
                     .padding(.top, 8)
             }
+        }
+    }
+
+    private func savePermanentPassword() {
+        guard !newPermanentPassword.isEmpty, core.connected, !settingPassword else { return }
+        settingPassword = true
+        passwordSaved = false
+        core.setPermanentPassword(newPermanentPassword) { success in
+            settingPassword = false
+            guard success else { return }
+            newPermanentPassword = ""
+            passwordSaved = true
         }
     }
 

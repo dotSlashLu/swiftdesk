@@ -16,7 +16,7 @@ struct SavedHost: Codable, Equatable, Identifiable {
     }
 }
 
-/// Only device metadata lives here. Passwords stay with the core's credential storage.
+/// Only device metadata lives here. Connection passwords are stored in macOS Keychain via `ConnectionCredential`.
 @MainActor
 final class SavedHosts: ObservableObject {
     @Published private(set) var hosts: [SavedHost]
@@ -42,7 +42,7 @@ final class SavedHosts: ObservableObject {
         self.hosts = hosts
     }
 
-    static func normalize(_ value: String) -> String {
+    nonisolated static func normalize(_ value: String) -> String {
         let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
         let unspaced = trimmed.filter { !$0.isWhitespace }
         return !unspaced.isEmpty && unspaced.allSatisfy(\.isNumber) ? unspaced : trimmed

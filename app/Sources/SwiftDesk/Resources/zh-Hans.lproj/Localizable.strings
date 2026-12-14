@@ -246,6 +246,7 @@
 "Not reachable" = "无法连接";
 "Not set" = "未设置";
 "Off" = "关闭";
+"OK" = "好";
 "On" = "开启";
 "Open core log" = "打开核心日志";
 "Open Privacy & Security → %@." = "打开“隐私与安全性 → %@”。";
@@ -316,7 +317,7 @@
 "Direct IP only" = "仅直连模式";
 "Save" = "保存";
 "Save Changes" = "保存更改";
-"Save the ID or address after a successful connection. Passwords are handled by the core." = "连接成功后保存 ID 或地址。密码由连接服务处理。";
+"After connecting, save this Mac and store its connection password in your keychain." = "连接成功后保存这台 Mac，并将连接密码存入本机钥匙串。";
 "Saved IDs and addresses stay on this Mac." = "已保存的 ID 和地址仅存于此 Mac。";
 "Saved Mac filter" = "筛选已保存的 Mac";
 "Saved Macs" = "已保存的 Mac";
@@ -373,13 +374,13 @@
 "Temporary or permanent" = "临时密码或固定密码";
 "Temporary password" = "临时密码";
 "The connection closed before the remote screen opened." = "远程屏幕尚未打开，连接已断开。";
-"The connection service manages passwords for saved Macs." = "已保存 Mac 的密码由连接服务管理。";
+"Select “Remember this Mac” when connecting to save its password in your keychain." = "连接时勾选“记住此 Mac”，即可将连接密码存入本机钥匙串。";
 "The host screen is locked. Unlock it to control apps and move windows." = "主机屏幕已锁定。解锁后即可控制应用和移动窗口。";
 "The host service did not respond. Try again." = "主机服务无响应，请重试。";
 "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "主机服务未能重启。请退出并重新打开 SwiftDesk，然后再次检查权限。";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "主机服务未启动。请确认 SwiftDesk.app 包含连接服务，然后重新连接。";
 "The password was rejected. Enter the current password from the host." = "密码不正确。请输入主机当前显示的密码。";
-"The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address." = "此 Mac 将移除该设备的名称和连接偏好。你可以用 ID 或地址重新添加。";
+"This removes the saved Mac and its connection password from your keychain." = "将移除这台已保存的 Mac，并从本机钥匙串中删除它的连接密码。";
 "The virtual display could not resize" = "无法调整虚拟显示器大小";
 "This ID or address is already saved. Edit the existing Mac from its options menu." = "此 ID 或地址已保存。请在对应 Mac 的选项菜单中编辑。";
 "This Mac" = "此 Mac";

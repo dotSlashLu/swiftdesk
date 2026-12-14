@@ -338,6 +338,8 @@ private struct MobileRootView: View {
                             SecureField("Password shown on your Mac", text: $password)
                         }
                     }
+                    .textContentType(.password)
+                    .keyboardType(.asciiCapable)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .focused($focus, equals: .password)

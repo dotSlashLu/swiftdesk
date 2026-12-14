@@ -246,6 +246,7 @@
 "Not reachable" = "無法連線";
 "Not set" = "未設定";
 "Off" = "關閉";
+"OK" = "好";
 "On" = "開啟";
 "Open core log" = "開啟核心記錄";
 "Open Privacy & Security → %@." = "開啟「隱私權與安全性 → %@」。";
@@ -316,7 +317,7 @@
 "Direct IP only" = "僅直連模式";
 "Save" = "儲存";
 "Save Changes" = "儲存變更";
-"Save the ID or address after a successful connection. Passwords are handled by the core." = "連線成功後儲存 ID 或位址。密碼由連線服務處理。";
+"After connecting, save this Mac and store its connection password in your keychain." = "連線成功後儲存這部 Mac，並將連線密碼存入本機鑰匙圈。";
 "Saved IDs and addresses stay on this Mac." = "已儲存的 ID 和位址保存在此 Mac 上。";
 "Saved Mac filter" = "篩選已儲存的 Mac";
 "Saved Macs" = "已儲存的 Mac";
@@ -373,13 +374,13 @@
 "Temporary or permanent" = "臨時密碼或固定密碼";
 "Temporary password" = "暫用密碼";
 "The connection closed before the remote screen opened." = "遠端螢幕尚未開啟，連線已中斷。";
-"The connection service manages passwords for saved Macs." = "已儲存 Mac 的密碼由連線服務管理。";
+"Select “Remember this Mac” when connecting to save its password in your keychain." = "連線時勾選「記住此 Mac」，即可將連線密碼存入本機鑰匙圈。";
 "The host screen is locked. Unlock it to control apps and move windows." = "主機螢幕已鎖定。解鎖後即可控制 App 和移動視窗。";
 "The host service did not respond. Try again." = "主機服務沒有回應，請再試一次。";
 "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "主機服務未能重新啟動。請結束並重新開啟 SwiftDesk，再檢查權限。";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "主機服務未啟動。請確認 SwiftDesk.app 包含連線服務，再重新連線。";
 "The password was rejected. Enter the current password from the host." = "密碼不正確。請輸入主機目前顯示的密碼。";
-"The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address." = "此 Mac 將移除該裝置的名稱和連線偏好。你可以用 ID 或位址重新加入。";
+"This removes the saved Mac and its connection password from your keychain." = "將移除這部已儲存的 Mac，並從本機鑰匙圈中刪除其連線密碼。";
 "The virtual display could not resize" = "無法調整虛擬顯示器大小";
 "This ID or address is already saved. Edit the existing Mac from its options menu." = "此 ID 或位址已儲存。請在對應 Mac 的選項選單中編輯。";
 "This Mac" = "這部 Mac";

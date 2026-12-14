@@ -246,6 +246,7 @@
 "Not reachable" = "接続不可";
 "Not set" = "未設定";
 "Off" = "オフ";
+"OK" = "OK";
 "On" = "オン";
 "Open core log" = "コアログを開く";
 "Open Privacy & Security → %@." = "「プライバシーとセキュリティ」→「%@」を開きます。";
@@ -316,7 +317,7 @@
 "Direct IP only" = "ダイレクト IP のみ";
 "Save" = "保存";
 "Save Changes" = "変更を保存";
-"Save the ID or address after a successful connection. Passwords are handled by the core." = "接続に成功すると ID またはアドレスが保存されます。パスワードは接続サービスが管理します。";
+"After connecting, save this Mac and store its connection password in your keychain." = "接続に成功したら、このMacを保存し、接続パスワードをキーチェーンに保存します。";
 "Saved IDs and addresses stay on this Mac." = "保存した ID とアドレスはこの Mac に残ります。";
 "Saved Mac filter" = "保存済み Mac の絞り込み";
 "Saved Macs" = "保存済みの Mac";
@@ -373,13 +374,13 @@
 "Temporary or permanent" = "一時パスワードまたは固定パスワード";
 "Temporary password" = "一時パスワード";
 "The connection closed before the remote screen opened." = "リモート画面が表示される前に接続が切れました。";
-"The connection service manages passwords for saved Macs." = "保存済みの Mac のパスワードは接続サービスが管理します。";
+"Select “Remember this Mac” when connecting to save its password in your keychain." = "接続時にこのMacを記憶するオプションを選ぶと、パスワードがキーチェーンに保存されます。";
 "The host screen is locked. Unlock it to control apps and move windows." = "ホストの画面はロック中です。アプリの操作やウインドウの移動にはロック解除が必要です。";
 "The host service did not respond. Try again." = "ホストサービスが応答しませんでした。もう一度お試しください。";
 "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "ホストサービスが再起動しませんでした。SwiftDesk を終了して開き直し、権限を確認してください。";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "ホストサービスが起動しませんでした。SwiftDesk.app に接続サービスが含まれていることを確認して再接続してください。";
 "The password was rejected. Enter the current password from the host." = "パスワードが拒否されました。ホストの現在のパスワードを入力してください。";
-"The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address." = "保存した名前と接続設定はこの Mac から削除されます。ID またはアドレスで再度追加できます。";
+"This removes the saved Mac and its connection password from your keychain." = "保存済みのMacを削除し、その接続パスワードをキーチェーンから削除します。";
 "The virtual display could not resize" = "仮想ディスプレイのサイズを変更できませんでした";
 "This ID or address is already saved. Edit the existing Mac from its options menu." = "この ID またはアドレスは保存済みです。該当する Mac のオプションメニューから編集できます。";
 "This Mac" = "この Mac";

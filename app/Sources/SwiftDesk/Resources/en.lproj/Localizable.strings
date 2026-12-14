@@ -246,6 +246,7 @@
 "Not reachable" = "Not reachable";
 "Not set" = "Not set";
 "Off" = "Off";
+"OK" = "OK";
 "On" = "On";
 "Open core log" = "Open core log";
 "Open Privacy & Security → %@." = "Open Privacy & Security → %@.";
@@ -316,7 +317,7 @@
 "Direct IP only" = "Direct IP only";
 "Save" = "Save";
 "Save Changes" = "Save Changes";
-"Save the ID or address after a successful connection. Passwords are handled by the core." = "Save the ID or address after a successful connection. Passwords are handled by the core.";
+"After connecting, save this Mac and store its connection password in your keychain." = "After connecting, save this Mac and store its connection password in your keychain.";
 "Saved IDs and addresses stay on this Mac." = "Saved IDs and addresses stay on this Mac.";
 "Saved Mac filter" = "Saved Mac filter";
 "Saved Macs" = "Saved Macs";
@@ -373,13 +374,13 @@
 "Temporary or permanent" = "Temporary or permanent";
 "Temporary password" = "Temporary password";
 "The connection closed before the remote screen opened." = "The connection closed before the remote screen opened.";
-"The connection service manages passwords for saved Macs." = "The connection service manages passwords for saved Macs.";
+"Select “Remember this Mac” when connecting to save its password in your keychain." = "Select “Remember this Mac” when connecting to save its password in your keychain.";
 "The host screen is locked. Unlock it to control apps and move windows." = "The host screen is locked. Unlock it to control apps and move windows.";
 "The host service did not respond. Try again." = "The host service did not respond. Try again.";
 "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "The host service did not restart. Quit and reopen SwiftDesk, then check permissions again.";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect.";
 "The password was rejected. Enter the current password from the host." = "The password was rejected. Enter the current password from the host.";
-"The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address." = "The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address.";
+"This removes the saved Mac and its connection password from your keychain." = "This removes the saved Mac and its connection password from your keychain.";
 "The virtual display could not resize" = "The virtual display could not resize";
 "This ID or address is already saved. Edit the existing Mac from its options menu." = "This ID or address is already saved. Edit the existing Mac from its options menu.";
 "This Mac" = "This Mac";

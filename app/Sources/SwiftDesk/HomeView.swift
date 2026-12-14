@@ -34,6 +34,7 @@ struct HomeView: View {
     @State private var favoritesOnly = false
     @State private var editor: EditorRequest?
     @State private var removingHost: SavedHost?
+    @State private var credentialRemovalError: String?
     @State private var confirmsRemoval = false
     @State private var showsPasswordEditor = false
     @State private var newPermanentPassword = ""
@@ -119,10 +120,22 @@ struct HomeView: View {
             SavedHostEditor(host: request.host).environmentObject(hosts)
         }
         .confirmationDialog(l10n("Remove saved Mac?"), isPresented: $confirmsRemoval, presenting: removingHost) { host in
-            Button(l10n("Remove %@", host.displayName), role: .destructive) { hosts.remove(host) }
+            Button(l10n("Remove %@", host.displayName), role: .destructive) {
+                do {
+                    if !core.isPreview { try ConnectionCredential.remove(for: host.id) }
+                    hosts.remove(host)
+                } catch {
+                    credentialRemovalError = error.localizedDescription
+                }
+            }
             Button(l10n("Cancel"), role: .cancel) {}
         } message: { _ in
-            Text(l10n("The saved name and connection preferences will be removed from this Mac. You can add the device again with its ID or address."))
+            Text(l10n("This removes the saved Mac and its connection password from your keychain."))
+        }
+        .alert(l10n("Remove saved Mac?"), isPresented: Binding(get: { credentialRemovalError != nil }, set: { if !$0 { credentialRemovalError = nil } })) {
+            Button(l10n("OK")) { credentialRemovalError = nil }
+        } message: {
+            Text(credentialRemovalError ?? "")
         }
         .task(id: copied) {
             guard copied != nil else { return }
@@ -265,7 +278,7 @@ struct HomeView: View {
                 } else {
                     HStack(spacing: 14) {
                         Toggle(l10n("Remember this Mac"), isOn: $rememberHost).toggleStyle(.checkbox)
-                            .help(l10n("Save the ID or address after a successful connection. Passwords are handled by the core."))
+                            .help(l10n("After connecting, save this Mac and store its connection password in your keychain."))
                         Spacer(minLength: 0)
                         if core.sessionID != nil {
                             Button(l10n("Cancel")) { core.closeSession() }.keyboardShortcut(.cancelAction)
@@ -277,7 +290,7 @@ struct HomeView: View {
                             }.frame(minWidth: 90)
                         }
                         .buttonStyle(.borderedProminent).controlSize(.large).keyboardShortcut(.defaultAction)
-                        .disabled(!core.connected || SavedHosts.normalize(peerID).isEmpty || (core.passwordRequested && password.isEmpty))
+                        .disabled(!canSubmitQuickConnect)
                     }
                 }
                 if let message = core.lastError, !message.isEmpty {
@@ -344,18 +357,33 @@ struct HomeView: View {
         }
     }
 
+    private var canSubmitQuickConnect: Bool {
+        core.connected && !SavedHosts.normalize(peerID).isEmpty && (!core.passwordRequested || !password.isEmpty)
+    }
+
     private var passwordField: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let canTrySavedPassword = !core.passwordRequested && (rememberHost || hosts.host(for: peerID) != nil)
+        return VStack(alignment: .leading, spacing: 6) {
             Text(l10n("Connection password")).fontWeight(.medium)
             HStack(spacing: 6) {
-                Group {
-                    if showsConnectPassword {
-                        TextField(l10n("Connection password"), text: $password, prompt: Text(l10n("Password, if needed")))
-                    } else {
-                        SecureField(l10n("Connection password"), text: $password, prompt: Text(l10n("Password, if needed")))
+                ConnectionPasswordField(
+                    prompt: l10n("Password, if needed"),
+                    text: $password,
+                    revealed: showsConnectPassword,
+                    isFocused: Binding(
+                        get: { focusedField == .password },
+                        set: { isFocused in
+                            if isFocused {
+                                focusedField = .password
+                            } else if focusedField == .password {
+                                focusedField = nil
+                            }
+                        }
+                    ),
+                    onSubmit: {
+                        if canSubmitQuickConnect { connect() }
                     }
-                }
-                .focused($focusedField, equals: .password)
+                )
                 .disabled(waitingForSession)
                 Button {
                     showsConnectPassword.toggle()
@@ -370,7 +398,7 @@ struct HomeView: View {
                 .help(l10n(showsConnectPassword ? "Hide password" : "Show password"))
                 .accessibilityLabel(l10n(showsConnectPassword ? "Hide password" : "Show password"))
             }
-            Text(l10n(core.passwordRequested ? "Enter the current password from the remote Mac." : "Leave blank to try a saved password."))
+            Text(l10n(canTrySavedPassword ? "Leave blank to try a saved password." : "Enter the current password from the remote Mac."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -709,24 +737,16 @@ struct HomeView: View {
                     if showsPasswordEditor {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack(spacing: 8) {
-                                SecureField(l10n("New permanent password"), text: $newPermanentPassword)
-                                    .textFieldStyle(.roundedBorder)
-                                    .disabled(savingPermanentPassword)
-                                Button(l10n("Save")) {
-                                    savingPermanentPassword = true
-                                    permanentPasswordSaved = false
-                                    core.setPermanentPassword(newPermanentPassword) { success in
-                                        savingPermanentPassword = false
-                                        guard success else { return }
-                                        newPermanentPassword = ""
-                                        permanentPasswordSaved = true
-                                        withAnimation(.easeInOut(duration: 0.16)) {
-                                            showsPasswordEditor = false
-                                        }
-                                    }
-                                }
-                                .buttonStyle(.borderedProminent)
-                                .disabled(newPermanentPassword.isEmpty || !core.connected || savingPermanentPassword)
+                                ConnectionPasswordField(
+                                    prompt: l10n("New permanent password"),
+                                    text: $newPermanentPassword,
+                                    contentType: .newPassword,
+                                    onSubmit: savePermanentPassword
+                                )
+                                .disabled(savingPermanentPassword)
+                                Button(l10n("Save"), action: savePermanentPassword)
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(newPermanentPassword.isEmpty || !core.connected || savingPermanentPassword)
                                 if savingPermanentPassword { ProgressView().controlSize(.small) }
                             }
                             HStack {
@@ -790,6 +810,21 @@ struct HomeView: View {
             }
         }
     }
+
+    private func savePermanentPassword() {
+        guard !newPermanentPassword.isEmpty, core.connected, !savingPermanentPassword else { return }
+        savingPermanentPassword = true
+        permanentPasswordSaved = false
+        core.setPermanentPassword(newPermanentPassword) { success in
+            savingPermanentPassword = false
+            guard success else { return }
+            newPermanentPassword = ""
+            permanentPasswordSaved = true
+            withAnimation(.easeInOut(duration: 0.16)) {
+                showsPasswordEditor = false
+            }
+        }
+    }
 }
 
 private struct SavedHostEditor: View {
@@ -831,7 +866,7 @@ private struct SavedHostEditor: View {
                 Toggle(l10n("Always use a relay for device IDs"), isOn: $relay)
             }
             .textFieldStyle(.roundedBorder).controlSize(.large).toggleStyle(.checkbox)
-            Text(l10n("The connection service manages passwords for saved Macs."))
+            Text(l10n("Select “Remember this Mac” when connecting to save its password in your keychain."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             Divider()
             HStack {
