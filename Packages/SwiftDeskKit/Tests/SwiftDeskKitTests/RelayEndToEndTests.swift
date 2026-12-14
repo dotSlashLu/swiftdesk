@@ -9,6 +9,14 @@ final class RelayEndToEndTests: XCTestCase {
     func testRelayURLParsingAndDeviceIDNormalization() {
         let cfg1 = RelayServerConfiguration(userInput: "relay.example.com", authToken: "tok")
         XCTAssertEqual(cfg1?.baseURL.absoluteString, "wss://relay.example.com")
+
+        // Accidental multi-line paste in Settings must sanitize to the first valid line.
+        let pasted = RelayServerConfiguration(
+            userInput: "\nrelay.example.com/swiftdesk-relay\n\nrelay.example.com/swiftdesk-relay\n",
+            authToken: "secret\nsecret"
+        )
+        XCTAssertEqual(pasted?.baseURL.absoluteString, "wss://relay.example.com/swiftdesk-relay")
+        XCTAssertEqual(pasted?.authToken, "secret")
         XCTAssertEqual(cfg1?.authToken, "tok")
 
         let cfg2 = RelayServerConfiguration(userInput: "http://127.0.0.1:8443/")

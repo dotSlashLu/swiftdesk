@@ -1436,12 +1436,22 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     private func emitScroll(from gesture: UIPanGestureRecognizer) {
         let offset = gesture.translation(in: canvas)
         gesture.setTranslation(.zero, in: canvas)
-        scrollRemainder.x += offset.x
-        scrollRemainder.y += offset.y
-        let dx = Int32(scrollRemainder.x / 14), dy = Int32(scrollRemainder.y / 14)
+        let velocity = gesture.velocity(in: canvas)
+        let speed = hypot(velocity.x, velocity.y)
+        let viewScale = viewport?.scale ?? 1.0
+        // Map iPad screen points to calm, Mac-trackpad-like pixel scroll deltas with gentle
+        // velocity acceleration (macOS HID scroll injection already feels responsive at ~0.7-1.2x).
+        let baseScale = min(1.2, max(0.65, 0.55 / max(0.35, viewScale)))
+        let accel = 1.0 + min(0.8, speed / 1200.0)
+        let multiplier = baseScale * accel
+
+        scrollRemainder.x += offset.x * multiplier
+        scrollRemainder.y += offset.y * multiplier
+        let dx = Int32(scrollRemainder.x.rounded(.towardZero))
+        let dy = Int32(scrollRemainder.y.rounded(.towardZero))
         if dx != 0 || dy != 0 {
-            scrollRemainder.x -= CGFloat(dx) * 14
-            scrollRemainder.y -= CGFloat(dy) * 14
+            scrollRemainder.x -= CGFloat(dx)
+            scrollRemainder.y -= CGFloat(dy)
             session.scroll(dx: dx, dy: dy, modifiers: MacHardwareKeyboard.modifiers(gesture.modifierFlags))
         }
     }

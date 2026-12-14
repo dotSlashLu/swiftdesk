@@ -61,7 +61,6 @@ public final class SwiftDeskHost: @unchecked Sendable {
     private var listener: QUICServerListener?
     private var relayRegistrar: RelayHostRegistrar?
     private var activeSessions: [UUID: ActivePeerSession] = [:]
-    private var activeRelaySessions: [UUID: ActiveRelayPeerSession] = [:]
     private var _boundPort: UInt16?
 
     public var boundPort: UInt16? {
@@ -88,7 +87,7 @@ public final class SwiftDeskHost: @unchecked Sendable {
         )
 
         let port = try await serverListener.start { [weak self] tunnel in
-            self?.handleIncomingTunnel(tunnel)
+            self?.handleIncomingSessionTunnel(tunnel)
         }
 
         var registrar: RelayHostRegistrar?
@@ -98,7 +97,7 @@ public final class SwiftDeskHost: @unchecked Sendable {
                 identity: config.identity,
                 hostName: config.hostName,
                 onIncomingTunnel: { [weak self] relayTunnel in
-                    self?.handleIncomingRelayTunnel(relayTunnel)
+                    self?.handleIncomingSessionTunnel(relayTunnel)
                 },
                 onStatusChange: config.onRelayStatusChange
             )
@@ -115,18 +114,16 @@ public final class SwiftDeskHost: @unchecked Sendable {
     }
 
     public func stop() async {
-        let (currentListener, currentRegistrar, sessions, relaySessions) = lock.withLock {
-            () -> (QUICServerListener?, RelayHostRegistrar?, [ActivePeerSession], [ActiveRelayPeerSession]) in
+        let (currentListener, currentRegistrar, sessions) = lock.withLock {
+            () -> (QUICServerListener?, RelayHostRegistrar?, [ActivePeerSession]) in
             let l = listener
             let r = relayRegistrar
             listener = nil
             relayRegistrar = nil
             _boundPort = nil
             let s = Array(activeSessions.values)
-            let rs = Array(activeRelaySessions.values)
             activeSessions.removeAll()
-            activeRelaySessions.removeAll()
-            return (l, r, s, rs)
+            return (l, r, s)
         }
 
         currentRegistrar?.stop()
@@ -134,32 +131,10 @@ public final class SwiftDeskHost: @unchecked Sendable {
         for session in sessions {
             await session.stop(hostStopping: true)
         }
-        for session in relaySessions {
-            await session.stop(hostStopping: true)
-        }
         await config.frameSource.stop()
     }
 
-    private func handleIncomingRelayTunnel(_ tunnel: RelayEncryptedTunnel) {
-        let sessionID = UUID()
-        let session = ActiveRelayPeerSession(
-            id: sessionID,
-            tunnel: tunnel,
-            config: config
-        ) { [weak self] finishedID -> Bool in
-            guard let self else { return true }
-            return self.lock.withLock {
-                _ = self.activeRelaySessions.removeValue(forKey: finishedID)
-                return self.activeSessions.isEmpty && self.activeRelaySessions.isEmpty
-            }
-        }
-        lock.withLock {
-            activeRelaySessions[sessionID] = session
-        }
-        session.start()
-    }
-
-    private func handleIncomingTunnel(_ tunnel: QUICPeerTunnel) {
+    private func handleIncomingSessionTunnel(_ tunnel: any SessionTunnel) {
         let sessionID = UUID()
         let session = ActivePeerSession(
             id: sessionID,
@@ -169,441 +144,14 @@ public final class SwiftDeskHost: @unchecked Sendable {
             guard let self else { return true }
             return self.lock.withLock {
                 _ = self.activeSessions.removeValue(forKey: finishedID)
-                return self.activeSessions.isEmpty && self.activeRelaySessions.isEmpty
+                return self.activeSessions.isEmpty
             }
         }
-        lock.lock()
-        activeSessions[sessionID] = session
-        lock.unlock()
+        lock.withLock {
+            activeSessions[sessionID] = session
+        }
         session.start()
     }
-}
-
-/// Manages a single authenticated remote peer connected over a multiplexed `QUICPeerTunnel`.
-private final class ActivePeerSession: @unchecked Sendable {
-    let id: UUID
-    private let tunnel: QUICPeerTunnel
-    private let config: SwiftDeskHostConfiguration
-    /// Removes this session from the host registry and returns `true` iff no other session is active.
-    private let onFinished: @Sendable (UUID) -> Bool
-
-    private let lock = NSLock()
-    private var controlChannel: QUICStreamChannel?
-    private var videoChannel: QUICStreamChannel?
-    private var audioChannel: QUICStreamChannel?
-    private var videoEncoder: HardwareVideoEncoder?
-    private var audioEncoder: AudioToolboxEncoder?
-    #if os(macOS)
-    private var cursorMonitor: CursorMonitor?
-    #endif
-    private var isAuthenticated = false
-    private var filePipe: FilePipe?
-    private let rate = AdaptiveVideoRate()
-    private var displayWorker: Task<Void, Never>?
-    private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
-    private var negotiated = SessionPreferences()
-    private var videoSendQueue = AsyncPacketSender<VideoPacket>(capacity: 4)
-    private var audioSendQueue = AsyncPacketSender<AudioPacket>(capacity: 32)
-    private var tasks: [Task<Void, Never>] = []
-    private var stopped = false
-
-    init(
-        id: UUID,
-        tunnel: QUICPeerTunnel,
-        config: SwiftDeskHostConfiguration,
-        onFinished: @escaping @Sendable (UUID) -> Bool
-    ) {
-        self.id = id
-        self.tunnel = tunnel
-        self.config = config
-        self.onFinished = onFinished
-    }
-
-    func start() {
-        tunnel.setIncomingStreamHandler { [weak self] rawConn in
-            guard let self else { return }
-            let task = Task {
-                await self.handleIncomingStream(rawConn)
-            }
-            self.trackTask(task)
-        }
-    }
-
-    func stop(hostStopping: Bool = false) async {
-        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?, QUICStreamChannel?, QUICStreamChannel?, QUICStreamChannel?, Bool)? in
-            if stopped { return nil }
-            stopped = true
-            let wasAuthed = isAuthenticated
-            let runningTasks = tasks
-            tasks.removeAll()
-            let enc = videoEncoder
-            videoEncoder = nil
-            audioEncoder = nil
-            let ctrl = controlChannel
-            let vid = videoChannel
-            let aud = audioChannel
-            controlChannel = nil
-            videoChannel = nil
-            audioChannel = nil
-            return (runningTasks, enc, ctrl, vid, aud, wasAuthed)
-        }
-        guard let (runningTasks, enc, ctrl, vid, aud, wasAuthenticated) = snapshot else { return }
-
-        videoSendQueue.finish()
-        audioSendQueue.finish()
-        #if os(macOS)
-        let curMon = lock.withLock { () -> CursorMonitor? in
-            let m = cursorMonitor
-            cursorMonitor = nil
-            return m
-        }
-        curMon?.stop()
-        #endif
-        lock.withLock { filePipe }?.close()
-        displayRequests.continuation.finish()
-        enc?.invalidate()
-        ctrl?.close()
-        vid?.close()
-        aud?.close()
-        tunnel.close()
-        for t in runningTasks { t.cancel() }
-        let worker = lock.withLock { displayWorker }
-        worker?.cancel()
-        await worker?.value
-        let isLastSession = onFinished(id)
-        if isLastSession {
-            await config.frameSource.stop()
-            #if os(macOS)
-            if !hostStopping, wasAuthenticated, config.lockScreenOnDisconnect, config.frameSource is ScreenCaptureEngine {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                // Re-check right before locking in case the user reconnected immediately.
-                if onFinished(id) {
-                    ScreenCaptureEngine.lockScreen()
-                }
-            }
-            #endif
-        }
-    }
-
-    private func trackTask(_ task: Task<Void, Never>) {
-        lock.lock()
-        if stopped {
-            lock.unlock()
-            task.cancel()
-            return
-        }
-        tasks.append(task)
-        lock.unlock()
-    }
-
-    private func handleIncomingStream(_ rawConn: NWConnection) async {
-        do {
-            let (kind, channel) = try await tunnel.acceptStream(
-                rawConn,
-                maxFrameBytes: SwiftDeskProtocol.maxVideoFrameBytes
-            )
-            switch kind {
-            case .control:
-                await runControlStream(channel)
-            case .video:
-                await attachVideoStream(channel)
-            case .audio:
-                await attachAudioStream(channel)
-            case .bulk:
-                let pipe = lock.withLock { () -> FilePipe? in
-                    guard !stopped, isAuthenticated, negotiated.fileTransferAccepted == true,
-                          filePipe == nil, let files = config.files else { return nil }
-                    let pipe = FilePipe(files, channel: channel) { try await channel.sendFrame($0) }
-                    filePipe = pipe
-                    return pipe
-                }
-                guard let pipe else { channel.close(); return }
-                // The control stream may overtake the bulk stream. Confirm attachment
-                // before the viewer can dispatch the first remote copy shortcut.
-                do { try await channel.writeRaw(Data([StreamKind.bulk.rawValue])) }
-                catch { pipe.close(); return }
-                await pipe.read()
-            }
-        } catch {
-            // Stream closed or failed before classification.
-        }
-    }
-
-    private func runControlStream(_ channel: QUICStreamChannel) async {
-        lock.withLock { controlChannel = channel }
-
-        do {
-            // Step 1: Expect ClientHello
-            guard case let .clientHello(hello) = try await channel.receiveControl() else {
-                try? await channel.sendControl(.serverAuthResult(ServerAuthResult(accepted: false, errorMessage: "Expected ClientHello.")))
-                await stop()
-                return
-            }
-
-            let requiresPassword = !(config.password ?? "").isEmpty
-            let challenge = try AuthHandshake.makeServerChallenge(
-                hostIdentity: config.identity,
-                hostName: config.hostName,
-                clientHello: hello,
-                requiresPassword: requiresPassword,
-                channelBinding: tunnel.channelBinding
-            )
-            try await channel.sendControl(.serverChallenge(challenge))
-
-            // Step 2: Expect ClientAuthResponse
-            guard case let .clientAuthResponse(authResp) = try await channel.receiveControl() else {
-                try? await channel.sendControl(.serverAuthResult(ServerAuthResult(accepted: false, errorMessage: "Expected ClientAuthResponse.")))
-                await stop()
-                return
-            }
-
-            do {
-                try AuthHandshake.verifyClientResponse(
-                    authResp,
-                    clientHello: hello,
-                    challenge: challenge,
-                    expectedPassword: config.password,
-                    trustedClientPublicKeys: config.trustedClientPublicKeys,
-                    channelBinding: tunnel.channelBinding
-                )
-            } catch {
-                try? await channel.sendControl(.serverAuthResult(ServerAuthResult(accepted: false, errorMessage: error.localizedDescription)))
-                await stop()
-                return
-            }
-
-            let displays = await config.frameSource.availableDisplays()
-            var negotiatedPrefs = hello.preferences
-            negotiatedPrefs.fileTransferAccepted = config.files != nil && negotiatedPrefs.fileTransferRequested == true
-            lock.withLock {
-                self.negotiated = negotiatedPrefs
-                self.isAuthenticated = true
-            }
-
-            try await channel.sendControl(.serverAuthResult(
-                ServerAuthResult(
-                    accepted: true,
-                    errorMessage: nil,
-                    displays: displays,
-                    negotiated: negotiatedPrefs
-                )
-            ))
-
-            #if os(macOS)
-            if config.frameSource is ScreenCaptureEngine {
-                let monitor = CursorMonitor()
-                lock.withLock { self.cursorMonitor = monitor }
-                monitor.start { [weak self] shape in
-                    guard let self else { return }
-                    let task = Task<Void, Never> {
-                        try? await channel.sendControl(.cursorShape(shape))
-                    }
-                    self.trackTask(task)
-                }
-            }
-            #endif
-
-            // Step 3: Control loop
-            while !Task.isCancelled {
-                let message = try await channel.receiveControl()
-                try await handleControlMessage(message, on: channel)
-            }
-        } catch {
-            await stop()
-        }
-    }
-
-    private func handleControlMessage(_ message: ControlMessage, on channel: QUICStreamChannel) async throws {
-        switch message {
-        case .pong(let timestamp):
-            rate.pong(timestamp)
-        case .ping(let ts):
-            let task = Task<Void, Never> {
-                try? await channel.sendControl(.pong(timestampMicros: ts))
-            }
-            trackTask(task)
-
-        case .input(let event):
-            if case .keyDown(8, let modifiers, _) = event, modifiers == .command,
-               let copy = config.files?.copiedFiles, let pipe = lock.withLock({ filePipe }) {
-                let result = await copy()
-                Task {
-                    let urls = await result.value
-                    if !urls.isEmpty { try? await pipe.transfer.upload(urls) }
-                }
-            }
-            config.onInputEvent?(event)
-
-        case .clipboard(let payload):
-            config.onClipboard?(payload)
-
-        case .requestKeyframe:
-            let enc = lock.withLock { videoEncoder }
-            enc?.requestKeyframe()
-            config.frameSource.reemitLastFrame()
-
-        case .updateBitrate(let bps):
-            let enc = lock.withLock { videoEncoder }
-            enc?.updateBitrate(bps)
-            config.frameSource.reemitLastFrame()
-
-        case .updateFPS(let fps):
-            displayRequests.continuation.yield(.updateFPS(fps: rate.setFPS(fps)))
-
-        case .viewportResize, .selectDisplay:
-            displayRequests.continuation.yield(message)
-
-        case .disconnect:
-            await stop()
-
-        default:
-            break
-        }
-    }
-
-    private func attachVideoStream(_ channel: QUICStreamChannel) async {
-        let prefs: SessionPreferences? = lock.withLock {
-            guard isAuthenticated else { return nil }
-            videoChannel = channel
-            return negotiated
-        }
-        guard let prefs else {
-            channel.close()
-            return
-        }
-
-        // Start media capture pipeline now that the video stream is ready.
-        await startMediaPipeline(preferences: prefs)
-
-        // Pump encoded VideoPackets out onto the QUIC video stream.
-        var nextIndex: UInt64? = 0
-        for await packet in videoSendQueue.stream {
-            if !packet.isKeyframe && nextIndex != packet.frameIndex {
-                if nextIndex != nil {
-                    nextIndex = nil
-                    self.lock.withLock { self.videoEncoder }?.requestKeyframe()
-                    self.config.frameSource.reemitLastFrame()
-                }
-                continue
-            }
-            nextIndex = packet.frameIndex &+ 1
-            do {
-                let start = DispatchTime.now().uptimeNanoseconds
-                try await channel.sendVideo(packet)
-                rate.recordSend(since: start)
-            } catch {
-                break
-            }
-        }
-        await stop()
-    }
-
-    private func attachAudioStream(_ channel: QUICStreamChannel) async {
-        let authed = lock.withLock { () -> Bool in
-            guard isAuthenticated else { return false }
-            audioChannel = channel
-            return true
-        }
-        guard authed else {
-            channel.close()
-            return
-        }
-
-        for await packet in audioSendQueue.stream {
-            do {
-                try await channel.sendAudio(packet)
-            } catch {
-                break
-            }
-        }
-    }
-
-    private func startMediaPipeline(preferences: SessionPreferences) async {
-        let displays = await config.frameSource.availableDisplays()
-        let initial = displays.first(where: { $0.isPrimary && !$0.isVirtual }) ?? displays.first
-        let initialWidth = initial?.width ?? 1280
-        let initialHeight = initial?.height ?? 720
-        let initialScale = UInt16(((initial?.scaleFactor ?? 2.0) * 100.0).rounded())
-
-        do {
-            let fps = rate.setFPS(preferences.targetFPS)
-            let encoder = try HardwareVideoEncoder(
-                configuration: HardwareVideoEncoder.Configuration(
-                    codec: preferences.preferredCodec,
-                    width: initialWidth,
-                    height: initialHeight,
-                    scaleFactorPercent: initialScale,
-                    fps: fps,
-                    bitrateBps: preferences.initialBitrateBps
-                )
-            ) { [weak self] packet in
-                guard let self else { return }
-                if !self.videoSendQueue.enqueue(packet) {
-                    self.rate.recordDrop()
-                }
-            }
-
-            let aEncoder = preferences.audioEnabled ? (try? AudioToolboxEncoder()) : nil
-
-            lock.withLock {
-                self.videoEncoder = encoder
-                self.audioEncoder = aEncoder
-            }
-
-            try await config.frameSource.start(
-                displayID: initial?.id,
-                targetFPS: fps,
-                audioEnabled: preferences.audioEnabled,
-                onVideoFrame: { [weak self] pixelBuffer, pts, _ in
-                    guard let self else { return }
-                    self.lock.lock()
-                    let activeEncoder = self.videoEncoder
-                    self.lock.unlock()
-                    try? activeEncoder?.encode(pixelBuffer: pixelBuffer, presentationTime: pts)
-                },
-                onAudioPCM: { [weak self] pcm, ptsMicros in
-                    guard let self else { return }
-                    self.lock.lock()
-                    let activeAudio = self.audioEncoder
-                    self.lock.unlock()
-                    if let packet = try? activeAudio?.encode(pcmFloatInterleaved: pcm, presentationTimeMicros: ptsMicros),
-                       !packet.payload.isEmpty {
-                        self.audioSendQueue.enqueue(packet)
-                    }
-                }
-            )
-            let requests = displayRequests
-            let source = config.frameSource
-            #if os(macOS)
-            (source as? ScreenCaptureEngine)?.onDeferredResize = { request in
-                requests.continuation.yield(.viewportResize(request))
-            }
-            #endif
-            let worker = Task { [weak self] in
-                await processDisplayRequests(requests.stream, source: source, encoder: encoder) { [weak self] message in
-                    guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
-                    try await channel.sendControl(message)
-                }
-            }
-            lock.withLock {
-                if stopped { worker.cancel() } else { displayWorker = worker }
-            }
-            let feedback = rate
-            trackTask(Task { [weak self] in
-                await feedback.monitor(encoder: encoder, updateFPS: { fps in
-                    requests.continuation.yield(.updateFPS(fps: fps))
-                }) { [weak self] message in
-                    guard let channel = self?.lock.withLock({ self?.controlChannel }) else { return }
-                    try await channel.sendControl(message)
-                }
-            })
-        } catch {
-            let ctrl = lock.withLock { controlChannel }
-            try? await ctrl?.sendControl(.disconnect(reason: "Host capture error: \(error.localizedDescription)"))
-            await stop()
-        }
-    }
-
 }
 
 /// Process changes in order after capture starts, independently of the input reader.
@@ -668,12 +216,13 @@ private final class AsyncPacketSender<Element: Sendable>: @unchecked Sendable {
     }
 }
 
-/// Manages a single authenticated remote peer connected through a zero-knowledge `RelayEncryptedTunnel`.
-/// Uses the exact same Ed25519 + channel-bound `AuthHandshake`, `HardwareVideoEncoder`, and `AudioToolboxEncoder`
-/// as direct QUIC sessions, with control-priority sending so input never stalls behind video frames.
-private final class ActiveRelayPeerSession: @unchecked Sendable {
+/// Manages a single authenticated remote peer connected over any multiplexed `SessionTunnel`
+/// (direct QUIC TLS 1.3 or zero-knowledge E2EE Relay).
+/// Uses channel-bound Ed25519 `AuthHandshake`, `HardwareVideoEncoder`, `AudioToolboxEncoder`,
+/// and priority-scheduled multiplexing (`control > audio > video > bulk`).
+private final class ActivePeerSession: @unchecked Sendable {
     let id: UUID
-    private let tunnel: RelayEncryptedTunnel
+    private let tunnel: any SessionTunnel
     private let config: SwiftDeskHostConfiguration
     /// Removes this session from the host registry and returns `true` iff no other session is active.
     private let onFinished: @Sendable (UUID) -> Bool
@@ -697,7 +246,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
 
     init(
         id: UUID,
-        tunnel: RelayEncryptedTunnel,
+        tunnel: any SessionTunnel,
         config: SwiftDeskHostConfiguration,
         onFinished: @escaping @Sendable (UUID) -> Bool
     ) {

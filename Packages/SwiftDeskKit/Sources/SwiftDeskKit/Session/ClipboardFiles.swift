@@ -314,16 +314,14 @@ actor FileTransfer {
     }
 }
 
-/// Keep disk writes off the relay reader while preserving bulk message ordering.
+/// Keep disk writes off the tunnel reader while preserving bulk message ordering.
 final class FilePipe: @unchecked Sendable {
     let transfer: FileTransfer
     private let queue = AsyncStream.makeStream(of: Data.self, bufferingPolicy: .bufferingOldest(32))
     private let worker: Task<Void, Never>
-    private let channel: QUICStreamChannel?
 
-    init(_ handlers: FileTransferHandlers, channel: QUICStreamChannel? = nil,
+    init(_ handlers: FileTransferHandlers,
          write: @escaping @Sendable (Data) async throws -> Void) {
-        self.channel = channel
         let transfer = FileTransfer(handlers: handlers, write: write)
         self.transfer = transfer
         let stream = queue.stream
@@ -341,17 +339,8 @@ final class FilePipe: @unchecked Sendable {
         if case .dropped = queue.continuation.yield(data) { close() }
     }
 
-    func read() async {
-        guard let channel else { return }
-        defer { close() }
-        while !Task.isCancelled, let payload = try? await channel.receiveFrame() {
-            enqueue(payload)
-        }
-    }
-
     func close() {
         queue.continuation.finish()
         worker.cancel()
-        channel?.close()
     }
 }

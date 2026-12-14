@@ -2,6 +2,9 @@
 // Licensed under the Apache License, Version 2.0
 
 import CryptoKit
+#if os(macOS)
+import Darwin
+#endif
 import Foundation
 import Security
 
@@ -163,14 +166,45 @@ public final class EphemeralTLSIdentity: @unchecked Sendable {
     // MARK: - SecIdentity Construction (macOS & iOS compatible)
 
     #if os(macOS)
+    private typealias SecIdentityCreateFn = @convention(c) (CFAllocator?, SecCertificate, SecKey) -> Unmanaged<SecIdentity>?
+
+    private static let secIdentityCreateFn: SecIdentityCreateFn? = {
+        guard let handle = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY),
+              let sym = dlsym(handle, "SecIdentityCreate") else {
+            return nil
+        }
+        return unsafeBitCast(sym, to: SecIdentityCreateFn.self)
+    }()
+
+    /// Creates a pure in-memory `SecIdentity` on macOS (zero file-based keychain), so the QUIC
+    /// server TLS identity NEVER locks after 5 minutes, on display sleep, or on macOS lock screen.
     private static func makeSecIdentityMacOS(
         privateKey: P256.Signing.PrivateKey,
         certificateDER: Data
-    ) throws -> (SecIdentity, SecKeychain, URL) {
+    ) throws -> (SecIdentity, SecKeychain?, URL?) {
         guard let secCert = SecCertificateCreateWithData(nil, certificateDER as CFData) else {
             throw EphemeralTLSError.certificateCreationFailed
         }
 
+        // Primary path: pure in-memory P-256 SecKey (X9.63: 0x04 || X || Y || d) + SecIdentityCreate.
+        if let createIdentity = secIdentityCreateFn {
+            var x963 = Data(capacity: 1 + 64 + 32)
+            x963.append(0x04)
+            x963.append(privateKey.publicKey.rawRepresentation)
+            x963.append(privateKey.rawRepresentation)
+            let attrs: [String: Any] = [
+                kSecAttrKeyType as String: kSecAttrKeyTypeECSECPrimeRandom,
+                kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+                kSecAttrKeySizeInBits as String: 256,
+            ]
+            var cfError: Unmanaged<CFError>?
+            if let secKey = SecKeyCreateWithData(x963 as CFData, attrs as CFDictionary, &cfError),
+               let identity = createIdentity(kCFAllocatorDefault, secCert, secKey)?.takeRetainedValue() {
+                return (identity, nil, nil)
+            }
+        }
+
+        // Fallback path if in-memory SecIdentityCreate is unavailable.
         let tempURL = FileManager.default.temporaryDirectory
             .appendingPathComponent("swiftdesk-ephemeral-\(UUID().uuidString).keychain-db")
         let passphrase = UUID().uuidString
@@ -188,6 +222,14 @@ public final class EphemeralTLSIdentity: @unchecked Sendable {
             try? FileManager.default.removeItem(at: tempURL)
             throw EphemeralTLSError.identityImportFailed(createStatus)
         }
+        _ = SecKeychainUnlock(kc, UInt32(passphrase.utf8.count), passphrase, true)
+        var settings = SecKeychainSettings(
+            version: UInt32(SEC_KEYCHAIN_SETTINGS_VERS1),
+            lockOnSleep: false,
+            useLockInterval: false,
+            lockInterval: UInt32.max
+        )
+        _ = SecKeychainSetSettings(kc, &settings)
 
         // Build RFC 5915 SEC1 ECPrivateKey DER for Apple SecItemImport:
         // SEQUENCE { version(1), OCTET STRING(d), [0] OID(prime256v1), [1] BIT STRING(0x04||X||Y) }

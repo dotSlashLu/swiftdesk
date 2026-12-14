@@ -45,25 +45,35 @@ public struct RelayServerConfiguration: Sendable, Equatable {
 
     /// Parses user-entered relay addresses such as `relay.example.com`, `https://relay.example.com`,
     /// `wss://relay.example.com:8443`, or `ws://127.0.0.1:8443`.
+    /// Sanitizes accidental multi-line pastes by taking the first non-empty line.
     public init?(userInput: String, authToken: String = "") {
-        let trimmed = userInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
+        let firstLine = userInput
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
+        guard !firstLine.isEmpty,
+              firstLine.rangeOfCharacter(from: .whitespacesAndNewlines) == nil,
+              firstLine.rangeOfCharacter(from: .controlCharacters) == nil
+        else { return nil }
 
         let normalized: String
-        if trimmed.hasPrefix("wss://") || trimmed.hasPrefix("ws://") {
-            normalized = trimmed
-        } else if trimmed.hasPrefix("https://") {
-            normalized = "wss://" + trimmed.dropFirst("https://".count)
-        } else if trimmed.hasPrefix("http://") {
-            normalized = "ws://" + trimmed.dropFirst("http://".count)
+        if firstLine.hasPrefix("wss://") || firstLine.hasPrefix("ws://") {
+            normalized = firstLine
+        } else if firstLine.hasPrefix("https://") {
+            normalized = "wss://" + firstLine.dropFirst("https://".count)
+        } else if firstLine.hasPrefix("http://") {
+            normalized = "ws://" + firstLine.dropFirst("http://".count)
         } else {
-            normalized = "wss://" + trimmed
+            normalized = "wss://" + firstLine
         }
 
         let stripped = normalized.hasSuffix("/") ? String(normalized.dropLast()) : normalized
         guard let url = URL(string: stripped), url.host != nil else { return nil }
         self.baseURL = url
-        self.authToken = authToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.authToken = authToken
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .first(where: { !$0.isEmpty }) ?? ""
     }
 
     func endpointURL(path: String, queryItems: [URLQueryItem] = []) throws -> URL {
@@ -241,13 +251,14 @@ private final class SerialEncryptedSender: @unchecked Sendable {
     }
 }
 
-public final class RelayEncryptedTunnel: @unchecked Sendable {
+public final class RelayEncryptedTunnel: SessionTunnel, @unchecked Sendable {
     public enum Role: Sendable {
         case client
         case host
     }
 
     public let channelBinding: Data
+    var framingOverheadBytes: Int { 29 } // 1-byte stream tag + 12-byte nonce + 16-byte Poly1305 tag
 
     private let task: URLSessionWebSocketTask
     private let session: URLSession

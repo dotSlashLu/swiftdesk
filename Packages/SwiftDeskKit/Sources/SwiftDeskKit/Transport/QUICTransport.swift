@@ -45,10 +45,20 @@ final class PeerFingerprintBox: @unchecked Sendable {
     }
 }
 
-/// Builds `NWParameters` configured for SwiftDesk's multiplexed QUIC (TLS 1.3) transport.
+/// Common multiplexed `(StreamKind, Data)` tunnel abstraction shared by direct QUIC and E2EE Relay.
+protocol SessionTunnel: AnyObject, Sendable {
+    var channelBinding: Data { get }
+    var framingOverheadBytes: Int { get }
+    func send(kind: StreamKind, payload: Data) async throws
+    func receive() async throws -> (StreamKind, Data)
+    func close()
+}
+
+/// Builds `NWParameters` configured for SwiftDesk's QUIC (TLS 1.3) transport.
 public enum QUICParametersFactory {
     public static func serverParameters(identity: EphemeralTLSIdentity) -> NWParameters {
         let quicOptions = NWProtocolQUIC.Options(alpn: [SwiftDeskProtocol.alpn])
+        quicOptions.direction = .bidirectional
         quicOptions.idleTimeout = 30_000
         quicOptions.initialMaxStreamsBidirectional = 16
         quicOptions.initialMaxStreamsUnidirectional = 16
@@ -72,6 +82,7 @@ public enum QUICParametersFactory {
         fingerprintBox: PeerFingerprintBox
     ) -> NWParameters {
         let quicOptions = NWProtocolQUIC.Options(alpn: [SwiftDeskProtocol.alpn])
+        quicOptions.direction = .bidirectional
         quicOptions.idleTimeout = 30_000
         quicOptions.initialMaxStreamsBidirectional = 16
         quicOptions.initialMaxStreamsUnidirectional = 16
@@ -102,79 +113,232 @@ public enum QUICParametersFactory {
     }
 }
 
-/// Represents a multiplexed QUIC tunnel between a host and a client, allowing independent
-/// streams (control, video, audio, bulk) to run concurrently without head-of-line blocking.
-public final class QUICPeerTunnel: @unchecked Sendable {
-    public let group: NWConnectionGroup
+/// Non-reentrant 4-tier priority FIFO sender (`control > audio > video > bulk`) for a single
+/// bidirectional QUIC `NWConnection`.
+private final class SerialQUICSender: @unchecked Sendable {
+    private struct QueuedItem {
+        let kind: StreamKind
+        let payload: Data
+        let continuation: CheckedContinuation<Void, Error>
+    }
+
+    private let connection: NWConnection
+    private let lock = NSLock()
+    private var controlQueue: [QueuedItem] = []
+    private var audioQueue: [QueuedItem] = []
+    private var videoQueue: [QueuedItem] = []
+    private var bulkQueue: [QueuedItem] = []
+    private var isDraining = false
+    private var closed = false
+
+    init(connection: NWConnection) {
+        self.connection = connection
+    }
+
+    func send(kind: StreamKind, payload: Data) async throws {
+        guard payload.count <= SwiftDeskProtocol.maxVideoFrameBytes else {
+            throw StreamIOError.frameTooLarge(payload.count, max: SwiftDeskProtocol.maxVideoFrameBytes)
+        }
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let shouldStartDrain: Bool = lock.withLock {
+                if closed {
+                    continuation.resume(throwing: StreamIOError.closed)
+                    return false
+                }
+                let item = QueuedItem(kind: kind, payload: payload, continuation: continuation)
+                switch kind {
+                case .control:
+                    controlQueue.append(item)
+                case .audio:
+                    audioQueue.append(item)
+                case .video:
+                    videoQueue.append(item)
+                case .bulk:
+                    bulkQueue.append(item)
+                }
+                if isDraining {
+                    return false
+                }
+                isDraining = true
+                return true
+            }
+
+            if shouldStartDrain {
+                Task.detached(priority: .userInitiated) { [weak self] in
+                    await self?.drainLoop()
+                }
+            }
+        }
+    }
+
+    func markClosed() {
+        let pending: [QueuedItem] = lock.withLock {
+            closed = true
+            let all = controlQueue + audioQueue + videoQueue + bulkQueue
+            controlQueue.removeAll()
+            audioQueue.removeAll()
+            videoQueue.removeAll()
+            bulkQueue.removeAll()
+            return all
+        }
+        for item in pending {
+            item.continuation.resume(throwing: StreamIOError.closed)
+        }
+    }
+
+    private func drainLoop() async {
+        while true {
+            let next: QueuedItem? = lock.withLock {
+                if closed {
+                    isDraining = false
+                    return nil
+                }
+                if !controlQueue.isEmpty {
+                    return controlQueue.removeFirst()
+                } else if !audioQueue.isEmpty {
+                    return audioQueue.removeFirst()
+                } else if !videoQueue.isEmpty {
+                    return videoQueue.removeFirst()
+                } else if !bulkQueue.isEmpty {
+                    return bulkQueue.removeFirst()
+                } else {
+                    isDraining = false
+                    return nil
+                }
+            }
+
+            guard let item = next else { return }
+
+            do {
+                let bodyLength = UInt32(1 + item.payload.count)
+                var framed = Data(capacity: 5 + item.payload.count)
+                var beLen = bodyLength.bigEndian
+                withUnsafeBytes(of: &beLen) { framed.append(contentsOf: $0) }
+                framed.append(item.kind.rawValue)
+                framed.append(item.payload)
+
+                try await withCheckedThrowingContinuation { (writeCont: CheckedContinuation<Void, Error>) in
+                    connection.send(content: framed, completion: .contentProcessed { error in
+                        if let error {
+                            writeCont.resume(throwing: StreamIOError.networkError(error))
+                        } else {
+                            writeCont.resume(returning: ())
+                        }
+                    })
+                }
+                item.continuation.resume(returning: ())
+            } catch {
+                item.continuation.resume(throwing: error)
+                markClosed()
+                return
+            }
+        }
+    }
+}
+
+/// Represents a bidirectional QUIC (TLS 1.3) tunnel between a host and a client over a single
+/// standard `NWConnection`, multiplexing `control`, `audio`, `video`, and `bulk` frames with
+/// strict priority scheduling (`control > audio > video > bulk`).
+///
+/// Using a single bidirectional `NWConnection` instead of `NWConnectionGroup`/`NWMultiplexGroup`
+/// avoids macOS `NWConnectionGroup.extract()` regressions (`POSIXError 50 ENETDOWN`) while keeping
+/// full TLS 1.3 QUIC transport encryption and channel-bound Ed25519 authentication.
+public final class QUICPeerTunnel: SessionTunnel, @unchecked Sendable {
+    public let connection: NWConnection
     public let queue: DispatchQueue
     public let channelBinding: Data
+    var framingOverheadBytes: Int { 5 }
 
-    private let lock = NSLock()
-    private var incomingStreamHandler: (@Sendable (NWConnection) -> Void)?
-    private var bufferedStreams: [NWConnection] = []
+    private let sender: SerialQUICSender
+    private let closeLock = NSLock()
+    private var closed = false
 
-    public init(group: NWConnectionGroup, queue: DispatchQueue, channelBinding: Data) {
-        self.group = group
+    public init(connection: NWConnection, queue: DispatchQueue, channelBinding: Data) {
+        self.connection = connection
         self.queue = queue
         self.channelBinding = channelBinding
+        self.sender = SerialQUICSender(connection: connection)
 
-        group.newConnectionHandler = { [weak self] connection in
-            self?.handleIncomingStream(connection)
+        connection.stateUpdateHandler = { [weak self] state in
+            switch state {
+            case .failed, .cancelled:
+                self?.close()
+            default:
+                break
+            }
         }
     }
 
-    private func handleIncomingStream(_ connection: NWConnection) {
-        lock.lock()
-        let handler = incomingStreamHandler
-        if handler == nil {
-            bufferedStreams.append(connection)
-        }
-        lock.unlock()
-        handler?(connection)
+    public func send(kind: StreamKind, payload: Data) async throws {
+        try await sender.send(kind: kind, payload: payload)
     }
 
-    public func setIncomingStreamHandler(_ handler: @escaping @Sendable (NWConnection) -> Void) {
-        lock.lock()
-        incomingStreamHandler = handler
-        let pending = bufferedStreams
-        bufferedStreams.removeAll()
-        lock.unlock()
-        for conn in pending {
-            handler(conn)
+    public func receive() async throws -> (StreamKind, Data) {
+        let header = try await readExact(4)
+        let length = try WireCodec.decodeLengthHeader(header)
+        let maxBodyBytes = SwiftDeskProtocol.maxVideoFrameBytes + 1
+        guard length >= 1 else {
+            throw StreamIOError.invalidStreamKind(0)
         }
+        guard length <= maxBodyBytes else {
+            throw StreamIOError.frameTooLarge(length, max: maxBodyBytes)
+        }
+        let body = try await readExact(length)
+        guard let rawKind = body.first, let kind = StreamKind(rawValue: rawKind) else {
+            throw StreamIOError.invalidStreamKind(body.first ?? 0)
+        }
+        return (kind, Data(body.dropFirst()))
     }
 
-    /// Opens a new bidirectional QUIC stream on this connection group and writes its `StreamKind` tag.
-    public func openStream(kind: StreamKind, maxFrameBytes: Int) async throws -> QUICStreamChannel {
-        let quicOptions = NWProtocolQUIC.Options(alpn: [SwiftDeskProtocol.alpn])
-        quicOptions.direction = .bidirectional
-        guard let conn = group.extract(connectionTo: nil, using: quicOptions) else {
-            throw QUICTransportError.connectionFailed("Unable to extract multiplexed QUIC stream.")
+    private func readExact(_ length: Int) async throws -> Data {
+        guard length > 0 else { return Data() }
+        var buffer = Data()
+        buffer.reserveCapacity(length)
+        while buffer.count < length {
+            let remaining = length - buffer.count
+            let chunk: Data = try await withCheckedThrowingContinuation { continuation in
+                connection.receive(minimumIncompleteLength: remaining, maximumLength: remaining) { data, _, isComplete, error in
+                    if let error {
+                        continuation.resume(throwing: StreamIOError.networkError(error))
+                        return
+                    }
+                    if let data, !data.isEmpty {
+                        continuation.resume(returning: data)
+                    } else if isComplete {
+                        continuation.resume(throwing: StreamIOError.closed)
+                    } else {
+                        continuation.resume(throwing: StreamIOError.closed)
+                    }
+                }
+            }
+            buffer.append(chunk)
         }
-        try await Self.waitUntilReady(conn, queue: queue)
-        let channel = QUICStreamChannel(connection: conn, maxFrameBytes: maxFrameBytes)
-        try await channel.writeStreamKind(kind)
-        return channel
-    }
-
-    public func acceptStream(_ connection: NWConnection, maxFrameBytes: Int) async throws -> (StreamKind, QUICStreamChannel) {
-        try await Self.waitUntilReady(connection, queue: queue)
-        let channel = QUICStreamChannel(connection: connection, maxFrameBytes: maxFrameBytes)
-        let kind = try await channel.readStreamKind()
-        return (kind, channel)
+        return buffer
     }
 
     public func close() {
-        group.cancel()
+        let alreadyClosed = closeLock.withLock { () -> Bool in
+            if closed { return true }
+            closed = true
+            return false
+        }
+        guard !alreadyClosed else { return }
+        sender.markClosed()
+        connection.cancel()
     }
 
     public static func waitUntilReady(_ connection: NWConnection, queue: DispatchQueue, timeoutSeconds: Double = 8.0) async throws {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let resumed = LockedFlag()
+            let lastWaitError = LockedValue<String?>(nil)
             queue.asyncAfter(deadline: .now() + timeoutSeconds) {
                 if resumed.trySet() {
                     connection.cancel()
-                    continuation.resume(throwing: QUICTransportError.timeout)
+                    if let reason = lastWaitError.get(), !reason.isEmpty {
+                        continuation.resume(throwing: QUICTransportError.connectionFailed("Timed out waiting for QUIC connection (\(reason))."))
+                    } else {
+                        continuation.resume(throwing: QUICTransportError.timeout)
+                    }
                 }
             }
             connection.stateUpdateHandler = { state in
@@ -183,6 +347,8 @@ public final class QUICPeerTunnel: @unchecked Sendable {
                     if resumed.trySet() {
                         continuation.resume(returning: ())
                     }
+                case .waiting(let err):
+                    lastWaitError.set(err.localizedDescription)
                 case .failed(let err):
                     if resumed.trySet() {
                         continuation.resume(throwing: QUICTransportError.connectionFailed(err.localizedDescription))
@@ -209,49 +375,20 @@ public final class QUICPeerTunnel: @unchecked Sendable {
             verifyQueue: queue,
             fingerprintBox: fingerprintBox
         )
-        let descriptor = NWMultiplexGroup(to: endpoint)
-        let group = NWConnectionGroup(with: descriptor, using: params)
-        group.newConnectionHandler = { _ in }
+        let connection = NWConnection(to: endpoint, using: params)
 
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            let resumed = LockedFlag()
-            queue.asyncAfter(deadline: .now() + timeoutSeconds) {
-                if resumed.trySet() {
-                    group.cancel()
-                    continuation.resume(throwing: QUICTransportError.timeout)
-                }
-            }
-            group.stateUpdateHandler = { state in
-                switch state {
-                case .ready:
-                    if resumed.trySet() {
-                        continuation.resume(returning: ())
-                    }
-                case .failed(let err):
-                    if resumed.trySet() {
-                        continuation.resume(throwing: QUICTransportError.connectionFailed(err.localizedDescription))
-                    }
-                case .cancelled:
-                    if resumed.trySet() {
-                        continuation.resume(throwing: StreamIOError.closed)
-                    }
-                default:
-                    break
-                }
-            }
-            group.start(queue: queue)
-        }
+        try await waitUntilReady(connection, queue: queue, timeoutSeconds: timeoutSeconds)
 
         guard let fingerprint = fingerprintBox.fingerprint else {
-            group.cancel()
+            connection.cancel()
             throw QUICTransportError.missingPeerCertificate
         }
 
-        return QUICPeerTunnel(group: group, queue: queue, channelBinding: fingerprint)
+        return QUICPeerTunnel(connection: connection, queue: queue, channelBinding: fingerprint)
     }
 }
 
-/// Listens for incoming multiplexed QUIC sessions and optionally advertises via Bonjour on the LAN.
+/// Listens for incoming QUIC sessions and optionally advertises via Bonjour on the LAN.
 public final class QUICServerListener: @unchecked Sendable {
     public let listener: NWListener
     public let tlsIdentity: EphemeralTLSIdentity
@@ -296,10 +433,16 @@ public final class QUICServerListener: @unchecked Sendable {
         let certHash = tlsIdentity.certificateSHA256
         let queue = self.queue
 
-        listener.newConnectionGroupHandler = { group in
-            let tunnel = QUICPeerTunnel(group: group, queue: queue, channelBinding: certHash)
-            group.start(queue: queue)
-            onTunnel(tunnel)
+        listener.newConnectionHandler = { connection in
+            Task {
+                do {
+                    try await QUICPeerTunnel.waitUntilReady(connection, queue: queue, timeoutSeconds: 8.0)
+                    let tunnel = QUICPeerTunnel(connection: connection, queue: queue, channelBinding: certHash)
+                    onTunnel(tunnel)
+                } catch {
+                    connection.cancel()
+                }
+            }
         }
 
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -346,5 +489,24 @@ final class LockedFlag: @unchecked Sendable {
         if isSet { return false }
         isSet = true
         return true
+    }
+}
+
+final class LockedValue<T>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: T
+
+    init(_ value: T) { self.value = value }
+
+    func get() -> T {
+        lock.lock()
+        defer { lock.unlock() }
+        return value
+    }
+
+    func set(_ newValue: T) {
+        lock.lock()
+        value = newValue
+        lock.unlock()
     }
 }

@@ -44,11 +44,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
     public let config: SwiftDeskClientConfiguration
 
     private let lock = NSLock()
-    private var tunnel: QUICPeerTunnel?
-    private var relayTunnel: RelayEncryptedTunnel?
-    private var controlChannel: QUICStreamChannel?
-    private var videoChannel: QUICStreamChannel?
-    private var audioChannel: QUICStreamChannel?
+    private var activeTunnel: (any SessionTunnel)?
     private var filePipe: FilePipe?
     private var videoDecoder: HardwareVideoDecoder?
     private var audioDecoder: AudioToolboxDecoder?
@@ -116,117 +112,8 @@ public final class SwiftDeskClient: @unchecked Sendable {
     }
 
     public func connect(to endpoint: NWEndpoint) async throws -> ConnectedSessionInfo {
-        let tunnel = try await QUICPeerTunnel.connect(to: endpoint)
-        let control = try await tunnel.openStream(
-            kind: .control,
-            maxFrameBytes: SwiftDeskProtocol.maxControlFrameBytes
-        )
-
-        // Step 1: Mutual Ed25519 + TLS-channel-bound authentication
-        let clientNonce = AuthHandshake.randomBytes(32)
-        let hello = ClientHello(
-            clientDeviceID: config.identity.deviceID,
-            clientPublicKey: config.identity.publicKeyData,
-            clientName: config.clientName,
-            clientNonce: clientNonce,
-            preferences: requestedPreferences
-        )
-        try await control.sendControl(.clientHello(hello))
-
-        guard case let .serverChallenge(challenge) = try await control.receiveControl() else {
-            tunnel.close()
-            throw AuthHandshakeError.invalidHostIdentity
-        }
-
-        let authResponse = try AuthHandshake.verifyChallengeAndRespond(
-            challenge: challenge,
-            clientIdentity: config.identity,
-            clientNonce: clientNonce,
-            expectedHostDeviceID: config.expectedHostDeviceID,
-            password: config.password,
-            channelBinding: tunnel.channelBinding
-        )
-        try await control.sendControl(.clientAuthResponse(authResponse))
-
-        guard case let .serverAuthResult(result) = try await control.receiveControl() else {
-            tunnel.close()
-            throw AuthHandshakeError.authenticationRejected("Unexpected handshake response from host.")
-        }
-        guard result.accepted else {
-            tunnel.close()
-            throw AuthHandshakeError.authenticationRejected(result.errorMessage ?? "Authentication rejected by host.")
-        }
-
-        // Step 2: Set up hardware decoders and open dedicated QUIC media streams
-        let vDecoder = HardwareVideoDecoder { [weak self] frame in
-            guard let self else { return }
-            self.lock.lock()
-            let cb = self.onVideoFrame
-            self.lock.unlock()
-            cb?(frame)
-        }
-        let aDecoder = result.negotiated.audioEnabled ? (try? AudioToolboxDecoder()) : nil
-
-        let video = try await tunnel.openStream(
-            kind: .video,
-            maxFrameBytes: SwiftDeskProtocol.maxVideoFrameBytes
-        )
-        let audio: QUICStreamChannel? = result.negotiated.audioEnabled
-            ? try await tunnel.openStream(kind: .audio, maxFrameBytes: SwiftDeskProtocol.maxAudioFrameBytes)
-            : nil
-
-        lock.withLock {
-            self.tunnel = tunnel
-            self.controlChannel = control
-            self.videoChannel = video
-            self.audioChannel = audio
-            self.videoDecoder = vDecoder
-            self.audioDecoder = aDecoder
-        }
-
-        if let files = config.files, result.negotiated.fileTransferAccepted == true {
-            let channel = try await tunnel.openStream(kind: .bulk, maxFrameBytes: FileTransfer.maxFrame)
-            guard try await channel.readStreamKind() == .bulk else {
-                channel.close()
-                tunnel.close()
-                throw FileTransferError.refused
-            }
-            let pipe = FilePipe(files, channel: channel) { try await channel.sendFrame($0) }
-            let reader = Task { await pipe.read() }
-            lock.withLock {
-                filePipe = pipe
-                tasks.append(reader)
-            }
-        }
-
-        // Step 3: Spawn independent reader loops (zero head-of-line blocking across streams)
-        let controlTask = Task<Void, Never> { [weak self] in
-            guard let self else { return }
-            await self.runControlReader(control)
-        }
-        let videoTask = Task<Void, Never> { [weak self] in
-            guard let self else { return }
-            await self.runVideoReader(video)
-        }
-        var spawned: [Task<Void, Never>] = [controlTask, videoTask]
-        if let audio {
-            let audioTask = Task<Void, Never> { [weak self] in
-                guard let self else { return }
-                await self.runAudioReader(audio)
-            }
-            spawned.append(audioTask)
-        }
-
-        lock.withLock {
-            self.tasks.append(contentsOf: spawned)
-        }
-
-        return ConnectedSessionInfo(
-            hostDeviceID: challenge.hostDeviceID,
-            hostName: challenge.hostName,
-            displays: result.displays,
-            negotiated: result.negotiated
-        )
+        let quicTunnel = try await QUICPeerTunnel.connect(to: endpoint)
+        return try await connectWithTunnel(quicTunnel, expectedHostID: config.expectedHostDeviceID)
     }
 
     /// Connects to a remote Mac over an untrusted SwiftDesk zero-knowledge relay server using
@@ -240,9 +127,16 @@ public final class SwiftDeskClient: @unchecked Sendable {
             relay: relay,
             targetDeviceID: normalizedTarget
         )
+        // Pin the target DeviceID so even a malicious relay cannot substitute a different host.
+        return try await connectWithTunnel(e2eeTunnel, expectedHostID: config.expectedHostDeviceID ?? normalizedTarget)
+    }
 
+    private func connectWithTunnel(
+        _ tunnel: any SessionTunnel,
+        expectedHostID: String?
+    ) async throws -> ConnectedSessionInfo {
         do {
-            // Step 1: Mutual Ed25519 + X25519-channel-bound authentication
+            // Step 1: Mutual Ed25519 + channel-bound authentication
             let clientNonce = AuthHandshake.randomBytes(32)
             let hello = ClientHello(
                 clientDeviceID: config.identity.deviceID,
@@ -251,26 +145,24 @@ public final class SwiftDeskClient: @unchecked Sendable {
                 clientNonce: clientNonce,
                 preferences: requestedPreferences
             )
-            try await e2eeTunnel.send(kind: .control, payload: WireCodec.encodeControl(.clientHello(hello)))
+            try await tunnel.send(kind: .control, payload: WireCodec.encodeControl(.clientHello(hello)))
 
-            let (k1, p1) = try await e2eeTunnel.receive()
+            let (k1, p1) = try await tunnel.receive()
             guard k1 == .control, case let .serverChallenge(challenge) = try WireCodec.decodeControl(p1) else {
                 throw AuthHandshakeError.invalidHostIdentity
             }
 
-            // Pin the target DeviceID so even a malicious relay cannot substitute a different host!
-            let expectedHostID = config.expectedHostDeviceID ?? normalizedTarget
             let authResponse = try AuthHandshake.verifyChallengeAndRespond(
                 challenge: challenge,
                 clientIdentity: config.identity,
                 clientNonce: clientNonce,
                 expectedHostDeviceID: expectedHostID,
                 password: config.password,
-                channelBinding: e2eeTunnel.channelBinding
+                channelBinding: tunnel.channelBinding
             )
-            try await e2eeTunnel.send(kind: .control, payload: WireCodec.encodeControl(.clientAuthResponse(authResponse)))
+            try await tunnel.send(kind: .control, payload: WireCodec.encodeControl(.clientAuthResponse(authResponse)))
 
-            let (k2, p2) = try await e2eeTunnel.receive()
+            let (k2, p2) = try await tunnel.receive()
             guard k2 == .control, case let .serverAuthResult(result) = try WireCodec.decodeControl(p2) else {
                 throw AuthHandshakeError.authenticationRejected("Unexpected handshake response from host.")
             }
@@ -278,7 +170,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
                 throw AuthHandshakeError.authenticationRejected(result.errorMessage ?? "Authentication rejected by host.")
             }
 
-            // Step 2: Set up hardware decoders and unified encrypted reader loop
+            // Step 2: Set up hardware decoders and unified multiplexed reader loop
             let vDecoder = HardwareVideoDecoder { [weak self] frame in
                 guard let self else { return }
                 let cb = self.lock.withLock { self.onVideoFrame }
@@ -288,16 +180,16 @@ public final class SwiftDeskClient: @unchecked Sendable {
 
             lock.withLock {
                 if let files = config.files, result.negotiated.fileTransferAccepted == true {
-                    filePipe = FilePipe(files) { try await e2eeTunnel.send(kind: .bulk, payload: $0) }
+                    filePipe = FilePipe(files) { try await tunnel.send(kind: .bulk, payload: $0) }
                 }
-                self.relayTunnel = e2eeTunnel
+                self.activeTunnel = tunnel
                 self.videoDecoder = vDecoder
                 self.audioDecoder = aDecoder
             }
 
             let readerTask = Task<Void, Never> { [weak self] in
                 guard let self else { return }
-                await self.runRelayReader(e2eeTunnel)
+                await self.runTunnelReader(tunnel)
             }
             lock.withLock {
                 self.tasks.append(readerTask)
@@ -310,7 +202,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
                 negotiated: result.negotiated
             )
         } catch {
-            e2eeTunnel.close()
+            tunnel.close()
             throw error
         }
     }
@@ -324,7 +216,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
     /// never overtake each other while preventing 120 Hz pointer bursts from queuing over WAN relays.
     public func enqueueInput(_ event: RemoteInputEvent) {
         let shouldStartDrain: Bool = lock.withLock {
-            guard controlChannel != nil || relayTunnel != nil else { return false }
+            guard activeTunnel != nil else { return false }
             Self.appendCoalescedInput(event, to: &pendingInputs)
             if isDrainingInputs {
                 return false
@@ -342,10 +234,16 @@ public final class SwiftDeskClient: @unchecked Sendable {
     }
 
     /// Appends an input event into `queue`, replacing a trailing `.mouseMove` with the newer
-    /// `.mouseMove` while preserving strict ordering around all clicks, drags, scrolls, and keys.
+    /// `.mouseMove` and summing consecutive `.scroll` deltas of the same precision mode while
+    /// preserving strict ordering around all clicks, drags, and key events.
     static func appendCoalescedInput(_ event: RemoteInputEvent, to queue: inout [RemoteInputEvent]) {
         if case .mouseMove = event, let last = queue.last, case .mouseMove = last {
             queue[queue.count - 1] = event
+        } else if case let .scroll(dx, dy, precise) = event,
+                  let last = queue.last,
+                  case let .scroll(lastDX, lastDY, lastPrecise) = last,
+                  precise == lastPrecise {
+            queue[queue.count - 1] = .scroll(deltaX: lastDX + dx, deltaY: lastDY + dy, isPrecise: precise)
         } else {
             queue.append(event)
         }
@@ -467,23 +365,19 @@ public final class SwiftDeskClient: @unchecked Sendable {
     // MARK: - Private Loops
 
     private func sendControlMessage(_ message: ControlMessage) async throws {
-        let (ctrl, relay) = lock.withLock { (controlChannel, relayTunnel) }
-        if let ctrl {
-            try await ctrl.sendControl(message)
-        } else if let relay {
-            let data = try WireCodec.encodeControl(message)
-            try await relay.send(kind: .control, payload: data)
-        } else {
+        guard let tunnel = lock.withLock({ activeTunnel }) else {
             throw StreamIOError.closed
         }
+        let data = try WireCodec.encodeControl(message)
+        try await tunnel.send(kind: .control, payload: data)
     }
 
-    private func runRelayReader(_ relay: RelayEncryptedTunnel) async {
+    private func runTunnelReader(_ tunnel: any SessionTunnel) async {
         do {
             while !Task.isCancelled {
-                let (kind, payload) = try await relay.receive()
+                let (kind, payload) = try await tunnel.receive()
                 lock.withLock {
-                    receivedBytesSinceLastRead &+= UInt64(payload.count + 29) // payload + stream tag + AEAD overhead
+                    receivedBytesSinceLastRead &+= UInt64(payload.count + tunnel.framingOverheadBytes)
                 }
                 switch kind {
                 case .control:
@@ -549,49 +443,6 @@ public final class SwiftDeskClient: @unchecked Sendable {
         }
     }
 
-    private func runControlReader(_ channel: QUICStreamChannel) async {
-        do {
-            while !Task.isCancelled {
-                let message = try await channel.receiveControl()
-                if handleControlMessage(message) { return }
-            }
-        } catch {
-            teardown(error: error)
-        }
-    }
-
-    private func runVideoReader(_ channel: QUICStreamChannel) async {
-        do {
-            while !Task.isCancelled {
-                let packet = try await channel.receiveVideo()
-                lock.withLock {
-                    receivedBytesSinceLastRead &+= UInt64(packet.payload.count + packet.parameterSets.count + 32)
-                }
-                let decoder = lock.withLock { videoDecoder }
-                try? decoder?.decode(packet)
-            }
-        } catch {
-            teardown(error: error)
-        }
-    }
-
-    private func runAudioReader(_ channel: QUICStreamChannel) async {
-        do {
-            while !Task.isCancelled {
-                let packet = try await channel.receiveAudio()
-                lock.withLock {
-                    receivedBytesSinceLastRead &+= UInt64(packet.payload.count + 24)
-                }
-                let (decoder, cb) = lock.withLock { (audioDecoder, onAudioPCM) }
-                if let pcm = try? decoder?.decode(packet), !pcm.isEmpty {
-                    cb?(pcm)
-                }
-            }
-        } catch {
-            // Audio stream termination does not necessarily kill video/control unless tunnel dropped.
-        }
-    }
-
     private func failResize(_ reqID: UInt64, with error: Error) {
         lock.lock()
         let cont = pendingResizeContinuations.removeValue(forKey: reqID)
@@ -610,22 +461,14 @@ public final class SwiftDeskClient: @unchecked Sendable {
         lock.lock()
         let pipe = filePipe
         filePipe = nil
-        let currentTunnel = tunnel
-        let currentRelay = relayTunnel
-        let ctrl = controlChannel
-        let vid = videoChannel
-        let aud = audioChannel
+        let currentTunnel = activeTunnel
         let vDec = videoDecoder
         let runningTasks = tasks
         let resizes = pendingResizeContinuations
         let pings = pendingPingContinuations
         let disconnectCb = onDisconnect
 
-        tunnel = nil
-        relayTunnel = nil
-        controlChannel = nil
-        videoChannel = nil
-        audioChannel = nil
+        activeTunnel = nil
         videoDecoder = nil
         audioDecoder = nil
         tasks.removeAll()
@@ -642,12 +485,8 @@ public final class SwiftDeskClient: @unchecked Sendable {
         for t in runningTasks { t.cancel() }
         pipe?.close()
         vDec?.invalidate()
-        ctrl?.close()
-        vid?.close()
-        aud?.close()
         currentTunnel?.close()
-        currentRelay?.close()
-        if currentTunnel != nil || currentRelay != nil {
+        if currentTunnel != nil {
             disconnectCb?(error)
         }
     }
