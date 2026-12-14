@@ -35,7 +35,6 @@ quit_swiftdesk() {
   osascript -e 'tell application id "com.swiftdesk.app" to quit' >/dev/null 2>&1 || true
   sleep 0.5
   pkill -x SwiftDesk >/dev/null 2>&1 || true
-  pkill -x swiftdesk-core >/dev/null 2>&1 || true
 }
 
 if [[ "$MODE" == "restore" ]]; then

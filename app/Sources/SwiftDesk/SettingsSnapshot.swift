@@ -18,11 +18,9 @@ enum SettingsSnapshot {
         )
         let access = HostAccess(core: core, defaults: nil)
         access.usePreview(HostPermissionSnapshot(
-            screenRecording: ready || viewOnly, accessibility: ready, inputControl: ready,
-            helperInstalled: ready,
-            keyboard: LoginHelperPermission(helperAvailable: ready, ready: false, canRequest: ready, message: nil)
+            screenRecording: ready || viewOnly, accessibility: ready, inputControl: ready
         ))
-        if ready { access.expanded = .loginHelper }
+        if ready { access.expanded = nil }
         else if viewOnly { access.expanded = .accessibility }
         let hosts = SavedHosts(preview: arguments.contains("--snapshot-empty") ? [] : [
             SavedHost(id: "160634991", name: "Studio Mac mini", hostname: "Studio", favorite: true,
@@ -53,7 +51,7 @@ enum SettingsSnapshot {
                     previewTab: arguments.contains("--screenshot-general") ? .general
                         : arguments.contains("--screenshot-log") ? .log
                         : arguments.contains("--screenshot-permissions") ? .permissions : .network,
-                    previewNetwork: NetworkSettings(rendezvous: "hbbs.example.com", relay: "hbbr.example.com")
+                    previewNetwork: NetworkSettings(relay: "relay.example.com")
                 )
             }
         }

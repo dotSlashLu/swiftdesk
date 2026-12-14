@@ -244,7 +244,7 @@ struct HomeView: View {
                     VStack(alignment: .leading, spacing: 14) { addressField; passwordField }
                 }
                 .textFieldStyle(.roundedBorder).controlSize(.large)
-                Text(l10n("For direct connections, enable Direct IP Access under Share This Mac on the remote Mac. Use an IP address (TCP %@ by default), IP:port or domain:port.",
+                Text(l10n("For direct connections, enable Direct IP Access under Share This Mac on the remote Mac. Use an IP address (UDP %@ by default), IP:port or domain:port.",
                           String(NetworkSettings.defaultDirectAccessPort)))
                     .font(DeskStyle.detail).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -552,7 +552,7 @@ struct HomeView: View {
                     HostSetupView(mode: .full)
                         .padding(.top, 14)
                 } label: {
-                    Text(l10n("Manage permissions & lock-screen helper"))
+                    Text(l10n("Permissions"))
                         .fontWeight(.medium)
                 }
             }
@@ -569,7 +569,7 @@ struct HomeView: View {
                     Text(l10n(!hostRunning ? "Host service is unavailable" : access.snapshot?.summary ?? "Checking this Mac’s access…"))
                         .fontWeight(.semibold)
                     Text(l10n(!hostRunning ? "Reconnect the service to receive connections."
-                         : access.snapshot?.readyForControl == true ? "Screen and desktop control are available. Lock-screen keyboard access is optional."
+                         : access.snapshot?.readyForControl == true ? "Ready for remote control"
                          : access.snapshot?.screenRecording == true ? "Others can see your screen. Enable Accessibility & input to let them control it."
                          : "Start with Screen Recording below. You can enable remote control separately."))
                         .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -589,7 +589,7 @@ struct HomeView: View {
             let allowed = core.connected && access.snapshot?.granted(permission) == true
             let unknown = !core.connected || access.snapshot == nil
             let title = permission == .screenRecording ? "Screen" : permission == .accessibility ? "Control" : "Lock screen"
-            let state = unknown ? "Unknown" : allowed ? "Allowed" : permission == .loginHelper ? "Optional · Off" : "Off"
+            let state = unknown ? "Unknown" : allowed ? "Allowed" : "Off"
             StatusBadge(title: l10n("%@: %@", l10n(title), l10n(state)), color: allowed ? .green : .secondary,
                         icon: allowed ? "checkmark.circle.fill" : "circle.fill")
         }
@@ -759,7 +759,7 @@ struct HomeView: View {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(l10n("Direct IP Access")).fontWeight(.medium)
                             Text(core.directAccessEnabled == true
-                                 ? l10n("Accepts direct connections over your local network or VPN (TCP %@).", effectiveDirectAccessPort)
+                                 ? l10n("Accepts direct connections over your local network or VPN (UDP %@).", effectiveDirectAccessPort)
                                  : l10n("Allow connections by IP address over your local network or VPN."))
                                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }

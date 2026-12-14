@@ -1,7 +1,7 @@
 import AppKit
 import Foundation
 
-/// Decoded straight-RGBA remote cursor shape received from `swiftdesk-core`.
+/// Decoded straight-RGBA remote cursor shape received from SwiftDeskKit.
 struct RemoteCursorData: Equatable {
     static let maxDimension = 512
 

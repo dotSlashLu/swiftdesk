@@ -11,6 +11,7 @@ BUILD_DIR="$ROOT/build"
 APP_RESOURCES="$ROOT/app/Sources/SwiftDesk/Resources"
 BUNDLE_ID="com.swiftdesk.app"
 VERSION="0.1.0"
+BUILD_NUMBER="$(date +%Y%m%d.%H%M)"
 
 usage() {
   echo "usage: $0 [debug|release] [--dmg]" >&2
@@ -60,7 +61,6 @@ echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp "$SWIFT_BIN" "$APP/Contents/MacOS/SwiftDesk"
-cp "$ROOT/scripts/install-login-helper.sh" "$APP/Contents/Resources/install-login-helper.sh"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$APP_RESOURCES/AppIcon.icns" "$APP_RESOURCES/BrandMark.pdf" "$APP_RESOURCES/MenuBarIcon.pdf" \
    "$APP/Contents/Resources/"
@@ -79,7 +79,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
-  <key>CFBundleVersion</key><string>1</string>
+  <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSScreenCaptureUsageDescription</key>
@@ -90,8 +90,6 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <array>
     <string>_swiftdesk._udp</string>
   </array>
-  <key>NSAppleEventsUsageDescription</key>
-  <string>SwiftDesk uses Apple events to manage its helper service.</string>
 </dict>
 </plist>
 PLIST
@@ -103,7 +101,7 @@ codesign --verify --deep --strict "$APP"
 
 if [[ "$MODE" == --dmg ]]; then
   ARCH="$(lipo -archs "$APP/Contents/MacOS/SwiftDesk")"
-  NAME="SwiftDesk-$VERSION-${ARCH// /-}-signed.dmg"
+  NAME="SwiftDesk-$VERSION-${ARCH// /-}-signed-$BUILD_NUMBER.dmg"
   IMAGE="$STAGING_DIR/$NAME"
   ln -s /Applications "$STAGING_DIR/volume/Applications"
   echo "==> creating $NAME"

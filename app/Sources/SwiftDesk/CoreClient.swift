@@ -93,30 +93,11 @@ struct HostPreferences: Equatable {
     let permissions: [String: Bool]
 }
 
-struct LoginHelperPermission: Decodable, Equatable {
-    let helperAvailable: Bool
-    let ready: Bool
-    let canRequest: Bool
-    let message: String?
-
-    enum CodingKeys: String, CodingKey {
-        case helperAvailable = "helper_available"
-        case ready
-        case canRequest = "can_request"
-        case message
-    }
-}
-
 struct NetworkSettings: Equatable {
     static let defaultDirectAccessPort = Int(SwiftDeskProtocol.defaultPort)
 
-    var rendezvous = ""
     var relay = ""
-    var api = ""
-    var key = ""
-    var allowWebSocket = false
-    var allowInsecureTLS = false
-    var disableUDP = false
+    var relayToken = ""
     var directAccessEnabled = true
     var directAccessPort = ""
     var lanDiscoveryEnabled = false
@@ -652,19 +633,6 @@ final class CoreClient: ObservableObject {
         }
     }
 
-    func keyboardPermission(requestAccess: Bool, completion: @escaping (LoginHelperPermission?) -> Void) {
-        guard connected, !isPreview else {
-            completion(nil)
-            return
-        }
-        completion(LoginHelperPermission(
-            helperAvailable: false,
-            ready: false,
-            canRequest: false,
-            message: "Native Swift lock-screen helper is optional and scheduled for Phase 2."
-        ))
-    }
-
     func usePasswordApproval(completion: @escaping (Bool) -> Void) {
         defaults.set(HostPasswordMode.both.rawValue, forKey: Keys.passwordMode)
         publishStatus(hostRunning: hostServer != nil)
@@ -683,22 +651,13 @@ final class CoreClient: ObservableObject {
                 let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
                 _ = AXIsProcessTrustedWithOptions(opts)
                 _ = CGRequestPostEventAccess()
-            case .loginHelper:
-                break
             }
         }
 
         let snapshot = HostPermissionSnapshot(
             screenRecording: ScreenCaptureEngine.hasScreenRecordingPermission(),
             accessibility: InputInjector.hasAccessibilityPermission(),
-            inputControl: InputInjector.hasPostEventPermission(),
-            helperInstalled: false,
-            keyboard: LoginHelperPermission(
-                helperAvailable: false,
-                ready: false,
-                canRequest: false,
-                message: "Optional lock-screen helper is not installed."
-            )
+            inputControl: InputInjector.hasPostEventPermission()
         )
         completion(.success(snapshot))
     }
@@ -811,13 +770,8 @@ final class CoreClient: ObservableObject {
         let relayStr = defaults.string(forKey: Keys.relayServer) ?? ""
         let tokenStr = defaults.string(forKey: Keys.relayToken) ?? ""
         let settings = NetworkSettings(
-            rendezvous: relayStr,
             relay: relayStr,
-            api: "",
-            key: tokenStr,
-            allowWebSocket: false,
-            allowInsecureTLS: false,
-            disableUDP: false,
+            relayToken: tokenStr,
             directAccessEnabled: defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true,
             directAccessPort: defaults.string(forKey: Keys.directAccessPort) ?? "",
             lanDiscoveryEnabled: defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
@@ -829,11 +783,9 @@ final class CoreClient: ObservableObject {
     }
 
     func saveNetworkSettings(_ network: NetworkSettings, completion: @escaping (Result<Void, Error>) -> Void) {
-        let chosenRelay = network.relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? network.rendezvous.trimmingCharacters(in: .whitespacesAndNewlines)
-            : network.relay.trimmingCharacters(in: .whitespacesAndNewlines)
+        let chosenRelay = network.relay.trimmingCharacters(in: .whitespacesAndNewlines)
         defaults.set(chosenRelay, forKey: Keys.relayServer)
-        defaults.set(network.key.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.relayToken)
+        defaults.set(network.relayToken.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.relayToken)
         defaults.set(network.directAccessEnabled, forKey: Keys.directAccessEnabled)
         defaults.set(network.trimmedDirectAccessPort, forKey: Keys.directAccessPort)
         defaults.set(network.lanDiscoveryEnabled, forKey: Keys.lanDiscovery)

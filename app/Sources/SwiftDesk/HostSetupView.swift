@@ -12,12 +12,10 @@ struct HostSetupView: View {
     @EnvironmentObject private var core: CoreClient
     @EnvironmentObject private var access: HostAccess
     @Environment(\.l10n) private var l10n
-    @State private var showsHelperSetup = false
     @State private var confirmsRestart = false
-    @State private var showsOptionalHelper = false
 
     private var primaryPermissions: [HostPermission] {
-        mode == .guided ? [.screenRecording, .accessibility] : HostPermission.allCases
+        HostPermission.allCases
     }
 
     private var completedRequiredCount: Int {
@@ -62,36 +60,11 @@ struct HostSetupView: View {
                 }
             }
 
-            if mode == .guided {
-                DisclosureGroup(isExpanded: $showsOptionalHelper) {
-                    DeskCard(padding: 0) {
-                        permissionRow(.loginHelper, stepNumber: nil)
-                    }
-                    .padding(.top, 10)
-                } label: {
-                    HStack(spacing: 8) {
-                        Text(l10n("Optional · Lock-screen keyboard"))
-                            .fontWeight(.medium)
-                        Text(l10n(statusTitle(.loginHelper)))
-                            .font(DeskStyle.detail)
-                            .foregroundStyle(.secondary)
-                    }
-                }
-                .onChange(of: showsOptionalHelper) { _, expanded in
-                    if expanded { access.expanded = .loginHelper }
-                }
-            }
-
             if let error = access.error {
                 Label(l10n.message(error), systemImage: "exclamationmark.circle")
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)
-            }
-            if let error = access.operationError {
-                Label(l10n.message(error), systemImage: "info.circle")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
             if let error = core.hostServiceError {
                 Label(l10n.message(error), systemImage: "exclamationmark.circle")
@@ -120,7 +93,6 @@ struct HostSetupView: View {
                 .font(DeskStyle.detail).foregroundStyle(.secondary)
             }
         }
-        .sheet(isPresented: $showsHelperSetup) { helperSetup }
         .confirmationDialog(l10n("Restart the host service?"), isPresented: $confirmsRestart) {
             Button(l10n("Restart Host Service")) { core.restartCore() }
             Button(l10n("Cancel"), role: .cancel) {}
@@ -179,13 +151,7 @@ struct HostSetupView: View {
                     .frame(width: 36, height: 40)
                     .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 8) {
-                            Text(l10n(permission.title)).fontWeight(.semibold)
-                            if permission == .loginHelper {
-                                Text(l10n("OPTIONAL")).font(.system(size: 11, weight: .semibold)).tracking(0.7)
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
+                        Text(l10n(permission.title)).fontWeight(.semibold)
                         Text(l10n(permission.purpose)).font(DeskStyle.detail).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -212,13 +178,6 @@ struct HostSetupView: View {
 
                     if !allowed {
                         setupSteps(permission)
-                        if permission == .loginHelper, let message = access.snapshot?.keyboard.message {
-                            Text(l10n(message)).font(DeskStyle.detail).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    } else if permission == .loginHelper {
-                        Text(l10n("Keyboard permission is verified for the helper in your current desktop session."))
-                            .font(DeskStyle.detail).foregroundStyle(.secondary)
                     }
 
                     HStack(spacing: 10) {
@@ -226,12 +185,10 @@ struct HostSetupView: View {
                             Button(l10n("Manage in System Settings…")) { access.openSettings(for: permission) }
                         } else {
                             primaryAction(permission)
-                            if permission != .loginHelper || access.snapshot?.helperInstalled == true {
-                                Button(l10n("Open Settings…")) { access.openSettings(for: permission) }
-                                    .disabled(!core.connected || access.busy)
-                            }
+                            Button(l10n("Open Settings…")) { access.openSettings(for: permission) }
+                                .disabled(!core.connected || access.busy)
                         }
-                        if access.requesting == permission || (permission == .loginHelper && (access.installing || access.restartingHelper)) {
+                        if access.requesting == permission {
                             ProgressView().controlSize(.small)
                         }
                         Spacer(minLength: 0)
@@ -239,18 +196,6 @@ struct HostSetupView: View {
 
                     if access.pendingPermission == permission, !allowed {
                         pendingGuidance(permission)
-                    }
-
-                    if permission == .loginHelper, access.snapshot?.helperInstalled == true {
-                        DisclosureGroup(l10n("Helper maintenance")) {
-                            HStack(spacing: 12) {
-                                Button(l10n("Restart Helper")) { access.restartHelper() }
-                                Button(l10n("Reinstall Helper…")) { showsHelperSetup = true }
-                            }
-                            .disabled(access.busy || !core.connected)
-                            .padding(.top, 8)
-                        }
-                        .font(DeskStyle.detail).foregroundStyle(.secondary)
                     }
                 }
                 .padding(.leading, 66).padding(.trailing, 20).padding(.bottom, 20)
@@ -265,21 +210,6 @@ struct HostSetupView: View {
             Button(l10n(access.pendingPermission == permission ? "Request Again…" : "Allow Access…")) { access.request(permission) }
                 .buttonStyle(.borderedProminent)
                 .disabled(!core.connected || access.busy || access.snapshot == nil)
-        case .loginHelper:
-            if access.snapshot?.helperInstalled != true {
-                Button(l10n("Set Up Helper…")) { showsHelperSetup = true }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!core.connected || access.busy || access.snapshot == nil)
-            } else if access.snapshot?.keyboard.canRequest == true {
-                Button(l10n("Allow Keyboard Input…")) { access.request(.loginHelper) }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(!core.connected || access.busy)
-            } else if access.snapshot?.keyboard.helperAvailable == true {
-                Button(l10n("Allow in Settings…")) { access.openSettings(for: .loginHelper) }
-                    .buttonStyle(.borderedProminent).disabled(access.busy)
-            } else {
-                Button(l10n("Check Helper")) { access.refresh() }.disabled(access.busy || !core.connected)
-            }
         }
     }
 
@@ -300,29 +230,6 @@ struct HostSetupView: View {
                     Text(l10n("App control is allowed. Keyboard and mouse event access is still missing; Allow Access requests that permission next."))
                         .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
-            case .loginHelper:
-                step(1, l10n(access.snapshot?.helperInstalled == true
-                     ? "The helper is installed. Its keyboard permission is separate from SwiftDesk’s."
-                     : "Install the optional helper. macOS will ask for administrator approval."))
-                step(2, l10n("Allow com.swiftdesk.loginhelper under %@.", l10n(HostAccess.inputSettingsName)))
-                step(3, l10n("Return here to verify the helper in your current desktop session."))
-                if access.snapshot?.helperInstalled == true {
-                    if access.snapshot?.keyboard.helperAvailable == false {
-                        Text(l10n("Keep this Mac unlocked during setup. If the helper was disabled in General → Login Items & Extensions, enable it there and check again."))
-                            .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    HStack(spacing: 6) {
-                        Text(l10n("Can’t find the helper?")).font(DeskStyle.detail).foregroundStyle(.secondary)
-                        Button(l10n("Show File")) {
-                            NSWorkspace.shared.activateFileViewerSelecting([
-                                URL(fileURLWithPath: "/Library/PrivilegedHelperTools/com.swiftdesk.loginhelper")
-                            ])
-                        }
-                        .buttonStyle(.link).font(DeskStyle.detail)
-                    }
-                    Text(l10n("In the settings file picker, press ⇧⌘G and enter /Library/PrivilegedHelperTools/com.swiftdesk.loginhelper."))
-                        .font(DeskStyle.detail).foregroundStyle(.secondary).textSelection(.enabled)
-                }
             }
         }
     }
@@ -341,14 +248,12 @@ struct HostSetupView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(l10n("Access is not active yet"), systemImage: "clock")
                 .font(DeskStyle.detail.weight(.medium)).foregroundStyle(.orange)
-            Text(l10n(permission == .loginHelper
-                 ? "After enabling the helper in System Settings, check again. If it still needs access, restart the helper."
-                 : "After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved."))
+            Text(l10n("After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(l10n("Check Again")) { access.refresh() }
-                Button(l10n(permission == .loginHelper ? "Restart Helper" : "Restart Host Service…")) {
-                    if permission == .loginHelper { access.restartHelper() } else { confirmsRestart = true }
+                Button(l10n("Restart Host Service…")) {
+                    confirmsRestart = true
                 }
             }
             .disabled(access.busy || !core.connected)
@@ -364,50 +269,12 @@ struct HostSetupView: View {
         }
         guard let snapshot = access.snapshot else { return access.checking ? "Checking" : "Unknown" }
         if snapshot.granted(permission) { return "Allowed" }
-        if permission == .loginHelper {
-            if !snapshot.helperInstalled { return "Not installed" }
-            if !snapshot.keyboard.helperAvailable { return "Not reachable" }
-        }
         return "Needs access"
     }
 
     private func statusColor(_ permission: HostPermission) -> Color {
         guard core.connected, let snapshot = access.snapshot else { return .secondary }
         if snapshot.granted(permission) { return .green }
-        if permission == .loginHelper, !snapshot.helperInstalled { return .secondary }
         return .orange
-    }
-
-    private var helperSetup: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            Image(systemName: "lock.laptopcomputer")
-                .font(.system(size: 30, weight: .light)).foregroundStyle(DeskStyle.accent)
-                .frame(width: 64, height: 64)
-                .background(DeskStyle.accent.opacity(0.08), in: RoundedRectangle(cornerRadius: 18))
-            VStack(alignment: .leading, spacing: 8) {
-                Text(l10n("Keyboard access, even when locked."))
-                    .font(.title2.weight(.semibold))
-                Text(l10n("Install a small, signed helper that runs in the macOS login and desktop sessions. It forwards keyboard events for authorized connections; it does not store your login password."))
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-            VStack(alignment: .leading, spacing: 12) {
-                Label(l10n("Administrator approval to install the helper"), systemImage: "person.badge.key")
-                Label(l10n("A separate keyboard permission in System Settings"), systemImage: "hand.raised")
-                Label(l10n("No Mac restart needed for installation"), systemImage: "checkmark.circle")
-            }
-            Text(l10n("Optional. You can continue using unlocked desktop control without this helper. FileVault startup unlock is not supported."))
-                .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            Divider()
-            HStack {
-                Button(l10n("Not Now")) { showsHelperSetup = false }.keyboardShortcut(.cancelAction)
-                Spacer()
-                Button(l10n("Install Helper…")) {
-                    showsHelperSetup = false
-                    access.installHelper(l10n: l10n)
-                }
-                .buttonStyle(.borderedProminent).keyboardShortcut(.defaultAction)
-            }
-        }
-        .padding(30).frame(width: 440).font(DeskStyle.body).tint(DeskStyle.accent)
     }
 }

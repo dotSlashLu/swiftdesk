@@ -23,7 +23,7 @@ struct MobileSettingsView: View {
                             Text("SwiftDesk Relay Server")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
-                            TextField("relay.pan1c.xyz", text: $prefs.server.relayServer)
+                            TextField("relay.example.com", text: $prefs.server.relayServer)
                                 .textInputAutocapitalization(.never)
                                 .autocorrectionDisabled()
                                 .keyboardType(.URL)
@@ -71,7 +71,7 @@ struct MobileSettingsView: View {
                     Text("SwiftDesk Relay")
                 } footer: {
                     if prefs.server.useCustomServer {
-                        Text("Enter a domain like relay.pan1c.xyz (uses wss:// on port 443) or ws://host:port for local testing. All video, audio, and input remain end-to-end encrypted.")
+                        Text("Enter a domain like relay.example.com (uses wss:// on port 443) or ws://host:port for local testing. All video, audio, and input remain end-to-end encrypted.")
                     }
                 }
 

@@ -7,7 +7,7 @@ SwiftDesk is a clean-room, Apple-native remote desktop app for macOS, iPhone, an
 - `Packages/SwiftDeskKit/` — Shared pure-Swift remote desktop engine (macOS 14+ & iOS 17+):
   - **Capture & Audio**: Native macOS `ScreenCaptureKit` (high-FPS `IOSurface` frames + built-in system audio) and `CGVirtualDisplay` adaptive Retina virtual displays.
   - **Codecs & Rendering**: Hardware `VideoToolbox` HEVC/H.264 encode & decode, zero-copy `CVMetalTextureCache` → `Metal` rendering, and `AudioToolbox` AAC-ELD low-latency stereo audio.
-  - **Transport & Security**: Multiplexed `NWProtocolQUIC` (separate `.control`, `.video`, and `.audio` streams — zero head-of-line blocking), Bonjour (`_swiftdesk._udp`) zero-config LAN discovery, and mutual `CryptoKit` Ed25519 + TLS 1.3 channel-bound authentication.
+  - **Transport & Security**: Multiplexed `NWProtocolQUIC` (separate control, video, audio and bulk streams), Bonjour (`_swiftdesk._udp`) zero-config LAN discovery, and mutual `CryptoKit` Ed25519 + TLS 1.3 channel-bound authentication.
 - `app/` — Native macOS SwiftUI host & viewer app directly backed by `SwiftDeskKit`.
 - `mobile/` — Native iOS & iPadOS SwiftUI + UIKit viewer app directly backed by `SwiftDeskKit` (App Store compatible).
 
@@ -42,7 +42,13 @@ bash mobile/build-app.sh iphoneos
 
 - **Local Network (Bonjour)**: Off by default. Enable local network discovery on both devices to find nearby Macs and connect over QUIC.
 - **Direct IP / Tailscale / VPN**: Enter a Mac's IP address, hostname, or MagicDNS name (default UDP QUIC port `24800`, or `host:port`).
-- **Open-Source Relay (Roadmap — Phase 3)**: An optional, open-source, zero-knowledge relay (`relay/`) that anyone can self-host via Docker for internet connections behind strict NATs.
+- **[SwiftDesk Relay](relay/README.md)**: Configure the same server and access token on both devices, then connect using the Mac’s device ID. Use WSS for internet connections.
+
+## Session controls
+
+The selected quality and frame rate are ceilings. The host reduces quality and then FPS on video queue drops, prolonged sends or increased round-trip time. Recovery takes one step per four stable seconds.
+
+On macOS, allow clipboard and file transfer on the host and enable file sync in the viewer. Copy files in Finder and paste in the remote window, or drag files into the window to paste in the focused remote app. Remote Command-C also returns files to the viewer. Transfers accept up to 256 regular files with distinct names and 16 GiB per batch. Folders and symlinks are excluded. Each batch is staged in a private temporary directory and published to the clipboard after SHA-256 verification.
 
 ## Adaptive Remote Screen
 

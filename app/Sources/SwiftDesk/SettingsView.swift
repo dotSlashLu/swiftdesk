@@ -59,7 +59,6 @@ struct SettingsView: View {
     @State private var savedNetwork: NetworkSettings?
     @State private var networkError: LocalizedMessage?
     @State private var savingNetwork = false
-    @State private var showKey = false
     @State private var savedPulse = false
     @State private var newPermanentPassword = ""
     @State private var passwordSaved = false
@@ -74,13 +73,8 @@ struct SettingsView: View {
 
     private var canEditNetwork: Bool { core.connected && savedNetwork != nil && !savingNetwork }
 
-    private var keyIsValid: Bool {
-        true
-    }
-
     private var isSelfHosted: Bool {
         !network.relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            || !network.rendezvous.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     var body: some View {
@@ -206,9 +200,7 @@ struct SettingsView: View {
                 Text(l10n(isSelfHosted ? "Self-hosted" : "Direct IP only"))
                     .font(DeskStyle.detail.weight(.medium))
                 if isSelfHosted {
-                    let rawHost = network.relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                        ? network.rendezvous
-                        : network.relay
+                    let rawHost = network.relay
                     let cleanHost = rawHost
                         .replacingOccurrences(of: "wss://", with: "")
                         .replacingOccurrences(of: "https://", with: "")
@@ -226,15 +218,15 @@ struct SettingsView: View {
             SettingsCard(l10n("Server")) {
                 SettingsField(
                     l10n("Relay"),
-                    placeholder: "relay.pan1c.xyz",
+                    placeholder: "relay.example.com",
                     text: $network.relay
                 )
                 SettingsDivider()
-                SettingsField(
-                    l10n("Access token"),
-                    placeholder: l10n("Optional — SWIFTDESK_RELAY_TOKEN"),
-                    text: $network.key
-                )
+                HStack {
+                    Text(l10n("Access token")).frame(width: settingsLabelWidth, alignment: .leading)
+                    SecureField(l10n("Optional — SWIFTDESK_RELAY_TOKEN"), text: $network.relayToken)
+                        .textFieldStyle(.roundedBorder)
+                }
             }
 
             SettingsCard(l10n("Direct IP Access")) {
@@ -246,12 +238,12 @@ struct SettingsView: View {
                     .padding(.top, 4)
                     .padding(.bottom, 10)
                 SettingsField(
-                    l10n("TCP port"),
+                    l10n("UDP port"),
                     placeholder: l10n("Default (%@)", String(NetworkSettings.defaultDirectAccessPort)),
                     text: $network.directAccessPort
                 )
                 if !network.directAccessPortIsValid {
-                    Text(l10n("Enter a TCP port between 1 and 65535."))
+                    Text(l10n("Enter a UDP port between 1 and 65535."))
                         .font(DeskStyle.detail)
                         .foregroundStyle(.orange)
                         .padding(.leading, settingsLabelWidth + 8)
@@ -261,80 +253,8 @@ struct SettingsView: View {
             SettingsCard(l10n("Local network discovery")) {
                 SettingsToggle(l10n("Discover Macs and advertise this Mac"), isOn: $network.lanDiscoveryEnabled)
             }
-
-            SettingsCard(l10n("Encryption")) {
-                HStack(spacing: 8) {
-                    Text(l10n("Public key"))
-                        .frame(width: settingsLabelWidth, alignment: .leading)
-                        .foregroundStyle(.secondary)
-                    Group {
-                        if showKey {
-                            TextField(l10n("Printed by hbbs"), text: $network.key)
-                                .font(DeskStyle.body.monospaced())
-                        } else {
-                            SecureField(l10n("Printed by hbbs"), text: $network.key)
-                                .font(DeskStyle.body.monospaced())
-                        }
-                    }
-                    .textFieldStyle(.roundedBorder)
-
-                    Button {
-                        showKey.toggle()
-                    } label: {
-                        Image(systemName: showKey ? "eye.slash" : "eye")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(l10n(showKey ? "Hide key" : "Show key"))
-
-                    Button {
-                        NSPasteboard.general.clearContents()
-                        NSPasteboard.general.setString(network.key, forType: .string)
-                    } label: {
-                        Image(systemName: "doc.on.doc")
-                    }
-                    .buttonStyle(.borderless)
-                    .help(l10n("Copy key"))
-
-                    Image(systemName: keyIsValid ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .foregroundStyle(keyIsValid ? Color.green : Color.orange)
-                        .help(l10n(keyIsValid ? "Key looks valid" : "Expected a base64 32-byte key"))
-                }
-                .padding(.vertical, 4)
-
-                Text(l10n("The public key printed by hbbs. It is not a secret, but it must match on both sides."))
-                    .font(DeskStyle.detail)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 2)
-            }
-
-            DisclosureGroup {
-                VStack(alignment: .leading, spacing: 10) {
-                    SettingsToggle(l10n("Allow WebSocket"), isOn: $network.allowWebSocket)
-                    SettingsToggle(l10n("Allow insecure TLS fallback"), isOn: $network.allowInsecureTLS)
-                    SettingsToggle(l10n("Disable UDP"), isOn: $network.disableUDP)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.top, 8)
-            } label: {
-                HStack {
-                    Text(l10n("Transport"))
-                        .fontWeight(.medium)
-                    Spacer()
-                    Text(transportSummary)
-                        .font(DeskStyle.detail)
-                        .foregroundStyle(.secondary)
-                }
-            }
         }
         .disabled(!canEditNetwork)
-    }
-
-    private var transportSummary: String {
-        var parts: [String] = []
-        if network.allowWebSocket { parts.append("WebSocket") }
-        if network.allowInsecureTLS { parts.append(l10n("TLS fallback")) }
-        if network.disableUDP { parts.append(l10n("UDP off")) }
-        return parts.isEmpty ? l10n("Default") : parts.joined(separator: " · ")
     }
 
     // MARK: - General
@@ -641,7 +561,11 @@ struct SettingsView: View {
             }
 
             SettingsCard(l10n("Version")) {
-                SettingsValueRow(l10n("App"), value: core.status?.version ?? "—", monospaced: true)
+                SettingsValueRow(l10n("App"), value: Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0.1.0", monospaced: true)
+                if let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String {
+                    SettingsDivider()
+                    SettingsValueRow(l10n("Build"), value: build, monospaced: true)
+                }
                 SettingsDivider()
                 SettingsValueRow(l10n("Protocol"), value: "SwiftDesk QUIC v1 (HEVC + E2EE)", monospaced: true)
                 SettingsDivider()
@@ -691,7 +615,7 @@ struct SettingsView: View {
                 .disabled(!canEditNetwork || !isDirty)
                 Button(l10n("Apply"), action: applyNetworkSettings)
                     .buttonStyle(.borderedProminent)
-                    .disabled(!canEditNetwork || !isDirty || !keyIsValid || !network.directAccessPortIsValid)
+                    .disabled(!canEditNetwork || !isDirty || !network.directAccessPortIsValid)
             }
         }
         .padding(.horizontal, 26)
@@ -711,10 +635,6 @@ struct SettingsView: View {
                 .foregroundStyle(.orange)
         } else if savedNetwork == nil || savingNetwork {
             ProgressView().controlSize(.small)
-        } else if !keyIsValid {
-            Label(l10n("Key must be 32 bytes of base64."), systemImage: "exclamationmark.triangle.fill")
-                .font(DeskStyle.detail)
-                .foregroundStyle(.orange)
         } else if isDirty {
             Text(l10n("Unsaved changes"))
                 .font(DeskStyle.detail)

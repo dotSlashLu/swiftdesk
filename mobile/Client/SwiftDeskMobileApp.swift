@@ -247,7 +247,7 @@ private struct MobileRootView: View {
                     if shouldSuggestForceRelay(for: message) {
                         Divider().overlay(Color.orange.opacity(0.22))
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("Using a VPN or proxy? Try Force Relay to bypass P2P hole-punching.")
+                            Text("If a direct connection fails, try your configured relay.")
                                 .font(.caption)
                                 .foregroundStyle(.secondary)
                                 .fixedSize(horizontal: false, vertical: true)
@@ -367,7 +367,7 @@ private struct MobileRootView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Force Relay")
                             .font(.subheadline.weight(.medium))
-                        Text("Route through relay server immediately instead of P2P punch.")
+                        Text("Use your relay even when the Mac is on the local network.")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -698,7 +698,7 @@ private struct MobileRootView: View {
                 Button {
                     prefs.toggleForceRelay(host)
                 } label: {
-                    Label(host.forceRelay ? "Allow Direct P2P" : "Always Use Relay", systemImage: "arrow.triangle.branch")
+                    Label(host.forceRelay ? "Allow Direct QUIC" : "Always Use Relay", systemImage: "arrow.triangle.branch")
                 }
             }
             Divider()

@@ -2,16 +2,13 @@ import XCTest
 @testable import SwiftDesk
 
 final class HostAccessTests: XCTestCase {
-    private func snapshot(screen: Bool, accessibility: Bool, input: Bool, helper: Bool = false) -> HostPermissionSnapshot {
-        HostPermissionSnapshot(screenRecording: screen, accessibility: accessibility, inputControl: input,
-                               helperInstalled: helper,
-                               keyboard: LoginHelperPermission(helperAvailable: helper, ready: helper, canRequest: false, message: nil))
+    private func snapshot(screen: Bool, accessibility: Bool, input: Bool) -> HostPermissionSnapshot {
+        HostPermissionSnapshot(screenRecording: screen, accessibility: accessibility, inputControl: input)
     }
 
-    func testOptionalHelperNeverBlocksUnlockedRemoteControl() {
+    func testNativePermissionsEnableRemoteControl() {
         let status = snapshot(screen: true, accessibility: true, input: true)
         XCTAssertTrue(status.readyForControl)
-        XCTAssertFalse(status.granted(.loginHelper))
         XCTAssertEqual(status.summary, "Ready for remote control")
     }
 
@@ -20,7 +17,7 @@ final class HostAccessTests: XCTestCase {
         XCTAssertTrue(viewOnly.granted(.screenRecording))
         XCTAssertFalse(viewOnly.readyForControl)
         XCTAssertEqual(viewOnly.summary, "Ready for view-only sharing")
-        let noScreen = snapshot(screen: false, accessibility: true, input: true, helper: true)
+        let noScreen = snapshot(screen: false, accessibility: true, input: true)
         XCTAssertTrue(noScreen.granted(.accessibility))
         XCTAssertFalse(noScreen.readyForControl)
         XCTAssertEqual(noScreen.summary, "Screen sharing needs permission")
@@ -37,13 +34,9 @@ final class HostAccessTests: XCTestCase {
         XCTAssertThrowsError(try JSONDecoder().decode(HostPermissionSnapshot.self, from: incomplete))
     }
 
-    func testTemporaryHelperDoesNotClaimInstalledLockScreenAccess() {
-        let status = HostPermissionSnapshot(
-            screenRecording: true, accessibility: true, inputControl: true, helperInstalled: false,
-            keyboard: LoginHelperPermission(helperAvailable: true, ready: true, canRequest: false, message: nil)
-        )
-        XCTAssertFalse(status.granted(.loginHelper))
-        XCTAssertTrue(status.readyForControl)
+    func testOnlyNativePermissionsAreOffered() {
+        XCTAssertEqual(HostPermission.allCases, [.screenRecording, .accessibility])
+        XCTAssertFalse(NetworkSettings().lanDiscoveryEnabled)
     }
 
     @MainActor
@@ -52,11 +45,11 @@ final class HostAccessTests: XCTestCase {
         core.isPreview = true
         let access = HostAccess(core: core, defaults: nil)
         access.usePreview(snapshot(screen: true, accessibility: true, input: true))
-        access.expanded = .loginHelper
+        access.expanded = .accessibility
         access.disconnected()
         XCTAssertNil(access.snapshot)
         XCTAssertNil(access.lastChecked)
-        XCTAssertEqual(access.expanded, .loginHelper)
+        XCTAssertEqual(access.expanded, .accessibility)
         access.request(.screenRecording)
         XCTAssertNil(access.requesting)
         XCTAssertNil(access.pendingPermission)
