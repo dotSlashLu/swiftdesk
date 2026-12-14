@@ -1,0 +1,2 @@
+"NSScreenCaptureUsageDescription" = "SwiftDesk gibt den Bildschirm dieses Macs für eine von dir autorisierte Remoteverbindung frei.";
+"NSAppleEventsUsageDescription" = "SwiftDesk verwendet Apple-Events, um seinen Hilfsdienst zu verwalten.";

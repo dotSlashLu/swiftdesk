@@ -1,0 +1,16 @@
+services:
+  swiftdesk-relay:
+    build: .
+    image: swiftdesk-relay:latest
+    container_name: swiftdesk-relay
+    restart: unless-stopped
+    environment:
+      SWIFTDESK_RELAY_LISTEN: ":8443"
+      # Set a shared secret to restrict relay access to your own devices (leave empty for public):
+      SWIFTDESK_RELAY_TOKEN: "${SWIFTDESK_RELAY_TOKEN:-}"
+      # Optional per-session bandwidth cap in Mbps (0 = unlimited):
+      SWIFTDESK_RELAY_MAX_MBPS: "${SWIFTDESK_RELAY_MAX_MBPS:-0}"
+    ports:
+      # Bind to 127.0.0.1 if terminating TLS via Nginx/Caddy on the host,
+      # or expose directly if supplying SWIFTDESK_RELAY_TLS_CERT / KEY.
+      - "127.0.0.1:8443:8443"
