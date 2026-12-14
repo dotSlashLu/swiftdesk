@@ -26,6 +26,7 @@ final class EndToEndSessionTests: XCTestCase {
         let source = SyntheticFrameSource(width: 640, height: 360, scaleFactor: 2.0)
         let host = SwiftDeskHost(
             configuration: SwiftDeskHostConfiguration(
+                files: testFileHandlers(),
                 identity: hostID,
                 hostName: "Loopback Mac",
                 port: 0,
@@ -62,6 +63,7 @@ final class EndToEndSessionTests: XCTestCase {
 
         let client = SwiftDeskClient(
             configuration: SwiftDeskClientConfiguration(
+                files: testFileHandlers(),
                 identity: clientID,
                 clientName: "Loopback Viewer",
                 password: password,
@@ -110,6 +112,7 @@ final class EndToEndSessionTests: XCTestCase {
         XCTAssertEqual(sessionInfo.hostDeviceID, hostID.deviceID)
         XCTAssertEqual(sessionInfo.hostName, "Loopback Mac")
         XCTAssertEqual(sessionInfo.displays.count, 1)
+        try await checkFileUpload(client)
 
         // 1. Measure QUIC control-stream RTT
         let rttMs = try await client.ping()

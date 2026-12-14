@@ -279,6 +279,10 @@ final class CoreClient: ObservableObject {
     var onCursorData: ((RemoteCursorData) -> Void)?
     var onCursorID: ((String) -> Void)?
     var onRemoteClipboard: (([ClipboardWireItem]) -> Void)?
+    var onFileProgress: ((ClipboardFileProgress) -> Void)?
+    private var fileStatus: ClipboardFileProgress?
+    private var upload: Task<Void, Never>?
+    private var pasteAfterUpload = false
     var onRemoteClipboardFiles: (() -> Void)?
     var onConnected: (() -> Void)?
     var onSessionClosed: (() -> Void)?
@@ -508,8 +512,36 @@ final class CoreClient: ObservableObject {
         let clipboard = hostClipboard
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
 
+        let permissions = currentHostPreferences().permissions
+        let allowFiles = permissions[IncomingPermission.clipboard.rawValue] == true &&
+            permissions[IncomingPermission.fileTransfer.rawValue] == true
+        let files = FileTransferHandlers(
+            allowed: { [weak self] in
+                let prefs = self?.currentHostPreferences().permissions
+                return prefs?[IncomingPermission.clipboard.rawValue] == true &&
+                    prefs?[IncomingPermission.fileTransfer.rawValue] == true
+            },
+            receive: { ClipboardPolicy.writeFiles($0, to: .general) },
+            copiedFiles: {
+                let before = NSPasteboard.general.changeCount
+                return Task { @MainActor in
+                    for _ in 0..<15 {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        guard !Task.isCancelled else { return [] }
+                        if NSPasteboard.general.changeCount != before {
+                            if case .files(let paths) = ClipboardPolicy.inspect(pasteboard: .general) {
+                                return paths.map { URL(fileURLWithPath: $0) }
+                            }
+                            break
+                        }
+                    }
+                    return []
+                }
+            }
+        )
         let host = SwiftDeskHost(
             configuration: SwiftDeskHostConfiguration(
+                files: allowFiles ? files : nil,
                 identity: identity,
                 hostName: hostName,
                 port: desiredPort,
@@ -527,10 +559,10 @@ final class CoreClient: ObservableObject {
                 },
                 frameSource: capture,
                 onInputEvent: { event in
-                    injector.inject(event)
+                    if permissions[IncomingPermission.keyboard.rawValue] == true { injector.inject(event) }
                 },
                 onClipboard: { payload in
-                    clipboard.applyRemotePayload(payload)
+                    if permissions[IncomingPermission.clipboard.rawValue] == true { clipboard.applyRemotePayload(payload) }
                 }
             )
         )
@@ -699,6 +731,9 @@ final class CoreClient: ObservableObject {
         }
         if let boolVal = value as? Bool {
             defaults.set(boolVal, forKey: Keys.permissionPrefix + name)
+            if hostServer != nil {
+                Task { @MainActor in await startHostServer() }
+            }
             publishStatus(hostRunning: hostServer != nil)
         }
         savingHostPreference = false
@@ -921,6 +956,7 @@ final class CoreClient: ObservableObject {
 
                 let client = SwiftDeskClient(
                     configuration: SwiftDeskClientConfiguration(
+                        files: self.fileHandlers(for: newSessionID),
                         identity: self.identity,
                         clientName: Host.current().localizedName ?? "SwiftDesk Mac",
                         password: effectivePassword,
@@ -986,6 +1022,7 @@ final class CoreClient: ObservableObject {
                 }
 
                 self.activeClient = client
+                self.remoteFileTransferAllowed = info.negotiated.fileTransferAccepted == true
                 self.peerHostname = info.hostName
                 self.peerSupportsAdaptiveDisplay = true
                 self.applyDisplayList(info.displays)
@@ -1052,6 +1089,10 @@ final class CoreClient: ObservableObject {
     }
 
     private func clearSession() {
+        upload?.cancel()
+        upload = nil
+        fileStatus = nil
+        pasteAfterUpload = false
         remoteInputAllowed = true
         remoteAudioAllowed = true
         remoteClipboardAllowed = true
@@ -1157,6 +1198,7 @@ final class CoreClient: ObservableObject {
     func setSessionClipboard(mode: ClipboardSyncMode, fileSync: Bool) {
         clipboardMode = mode
         clipboardFileSyncEnabled = fileSync
+        if !fileSync || !mode.allowsOutgoing { cancelClipboardFilePaste() }
     }
 
     func pushClipboard(_ items: [ClipboardWireItem]) {
@@ -1175,15 +1217,69 @@ final class CoreClient: ObservableObject {
         }
     }
 
-    func pushClipboardFiles(_ paths: [String]) {
-        // Bulk file transfer over QUIC stream is scheduled for Phase 2.
+    private func fileHandlers(for session: UUID) -> FileTransferHandlers {
+        FileTransferHandlers(allowed: { [weak self] in
+            guard let self else { return false }
+            return sessionID == session && clipboardFileSyncEnabled && clipboardMode.isEnabled
+        }, receive: { [weak self] urls in
+            guard let self, sessionID == session, clipboardMode.allowsIncoming, clipboardFileSyncEnabled,
+                  ClipboardPolicy.writeFiles(urls, to: .general) else { return false }
+            onRemoteClipboardFiles?()
+            return true
+        }, progress: { [weak self] progress in
+            guard let self, sessionID == session else { return }
+            let status = ClipboardFileProgress(
+                active: !progress.finished && !progress.canceled && progress.error == nil,
+                percent: progress.totalBytes > 0 ? Double(progress.bytes) / Double(progress.totalBytes) : 0,
+                completedBytes: progress.bytes, totalBytes: progress.totalBytes, fileCount: progress.count,
+                completedFiles: progress.completed, currentFile: progress.name, isFinished: progress.finished,
+                isCanceled: progress.canceled, isFailed: progress.error != nil, error: progress.error)
+            fileStatus = status
+            onFileProgress?(status)
+        })
     }
 
-    func fetchClipboardFileStatus() async -> ClipboardFileProgress? {
-        nil
+    func pushClipboardFiles(_ paths: [String], paste: Bool = false) {
+        guard let client = activeClient, sessionReady, clipboardMode.allowsOutgoing,
+              clipboardFileSyncEnabled, remoteFileTransferAllowed, !paths.isEmpty, upload == nil else { return }
+        pasteAfterUpload = paste
+        upload = Task { [weak self] in
+            defer {
+                if !Task.isCancelled, self?.activeClient === client {
+                    self?.upload = nil
+                    self?.pasteAfterUpload = false
+                }
+            }
+            do {
+                try await client.sendFiles(paths.map { URL(fileURLWithPath: $0) })
+                guard !Task.isCancelled, let self, self.activeClient === client else { return }
+                if self.pasteAfterUpload { self.pasteFiles(client) }
+            } catch {
+                if !Task.isCancelled { self?.log("File transfer: " + error.localizedDescription) }
+            }
+        }
     }
 
-    func cancelClipboardFilePaste() {}
+    func deferFilePasteIfNeeded() -> Bool {
+        guard upload != nil else { return false }
+        pasteAfterUpload = true
+        return true
+    }
+
+    private func pasteFiles(_ client: SwiftDeskClient) {
+        guard remoteInputAllowed, clipboardFileSyncEnabled, clipboardMode.allowsOutgoing else { return }
+        client.enqueueInput(.keyDown(keyCode: 9, modifiers: .command, characters: nil))
+        client.enqueueInput(.keyUp(keyCode: 9, modifiers: .command))
+    }
+
+    func fetchClipboardFileStatus() async -> ClipboardFileProgress? { fileStatus }
+
+    func cancelClipboardFilePaste() {
+        upload?.cancel()
+        upload = nil
+        pasteAfterUpload = false
+        if let client = activeClient { Task { await client.cancelFiles() } }
+    }
 
     @discardableResult
     func sendInput(_ event: [String: Any]) -> Bool {

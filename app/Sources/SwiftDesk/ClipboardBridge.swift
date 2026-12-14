@@ -215,6 +215,18 @@ enum ClipboardPolicy {
     }
 
     /// Inspects an `NSPasteboard` without triggering lazy remote file promises.
+    static func writeFiles(_ urls: [URL], to pasteboard: NSPasteboard) -> Bool {
+        guard !urls.isEmpty else { return false }
+        let items = urls.map { url in
+            let item = NSPasteboardItem()
+            item.setString(url.absoluteString, forType: .fileURL)
+            item.setData(Data([1]), forType: remoteFileOwnerType)
+            return item
+        }
+        pasteboard.clearContents()
+        return pasteboard.writeObjects(items)
+    }
+
     static func inspect(
         pasteboard: NSPasteboard,
         allowSensitive: Bool = false,
@@ -377,7 +389,7 @@ final class ClipboardBridge: ObservableObject {
     private var lastObservedChangeCount: Int
     private var lastBlockedSensitiveChangeCount: Int?
     private var focusPollTask: Task<Void, Never>?
-    private var fileProgressTask: Task<Void, Never>?
+    private var filePasteNeedsUpload = true
     private var noticeDismissTask: Task<Void, Never>?
 
     init(pasteboard: NSPasteboard = .general) {
@@ -387,6 +399,7 @@ final class ClipboardBridge: ObservableObject {
 
     func attach(to core: CoreClient) {
         self.core = core
+        filePasteNeedsUpload = true
         isSessionAttached = true
         // Capture current changeCount as baseline so connecting never clobbers the remote Mac's clipboard.
         lastObservedChangeCount = pasteboard.changeCount
@@ -396,6 +409,17 @@ final class ClipboardBridge: ObservableObject {
 
         core.onRemoteClipboard = { [weak self] items in
             self?.applyRemoteClipboard(items)
+        }
+        core.onFileProgress = { [weak self] status in
+            guard let self else { return }
+            self.fileProgress = status.active ? status : nil
+            self.filePasteNeedsUpload = status.isFailed || status.isCanceled
+            if let error = status.error {
+                self.showNotice(.filePasteFailed(error), duration: .seconds(4))
+            } else if status.isFinished && self.lastObservedChangeCount == self.pasteboard.changeCount &&
+                        self.pasteboard.data(forType: ClipboardPolicy.remoteFileOwnerType) == nil {
+                self.showNotice(.filesSent(count: status.fileCount), duration: .seconds(2))
+            }
         }
         core.onRemoteClipboardFiles = { [weak self] in
             self?.handleRemoteFilesReady()
@@ -408,12 +432,11 @@ final class ClipboardBridge: ObservableObject {
         isWindowFocused = false
         focusPollTask?.cancel()
         focusPollTask = nil
-        fileProgressTask?.cancel()
-        fileProgressTask = nil
         noticeDismissTask?.cancel()
         noticeDismissTask = nil
         core?.onRemoteClipboard = nil
         core?.onRemoteClipboardFiles = nil
+        core?.onFileProgress = nil
         core = nil
         notice = nil
         fileProgress = nil
@@ -435,13 +458,31 @@ final class ClipboardBridge: ObservableObject {
         reevaluateFocusPolling()
     }
 
-    /// Synchronous paste barrier invoked right before `RemoteViewNSView` dispatches `⌘V`
-    /// onto `core.sock`, guaranteeing causal ordering before the key event arrives at the host.
-    func prepareForRemotePaste() {
+    /// Consume the shortcut while the remote pasteboard is still being populated.
+    @discardableResult
+    func prepareForRemotePaste() -> Bool {
         guard isSessionAttached, let core, core.sessionReady,
               core.clipboardMode.allowsOutgoing, core.remoteClipboardAllowed
-        else { return }
+        else { return false }
+        if core.clipboardFileSyncEnabled && core.remoteFileTransferAllowed,
+           case .files(let paths) = ClipboardPolicy.inspect(pasteboard: pasteboard) {
+            if core.deferFilePasteIfNeeded() { return true }
+            if lastObservedChangeCount != pasteboard.changeCount || filePasteNeedsUpload {
+                lastObservedChangeCount = pasteboard.changeCount
+                filePasteNeedsUpload = false
+                core.pushClipboardFiles(paths, paste: true)
+                return true
+            }
+        }
         syncLocalIfChanged(force: false, allowSensitive: false)
+        return false
+    }
+
+    func dropFiles(_ urls: [URL]) -> Bool {
+        guard let core, core.sessionReady, core.clipboardMode.allowsOutgoing,
+              core.clipboardFileSyncEnabled, core.remoteFileTransferAllowed, !urls.isEmpty else { return false }
+        core.pushClipboardFiles(urls.map(\.path), paste: true)
+        return true
     }
 
     /// Explicit user action ("Send Local Clipboard Now" or "Send Once" for a protected secret).
@@ -470,10 +511,9 @@ final class ClipboardBridge: ObservableObject {
     }
 
     func cancelActiveFilePaste() {
+        filePasteNeedsUpload = true
         core?.cancelClipboardFilePaste()
         fileProgress = nil
-        fileProgressTask?.cancel()
-        fileProgressTask = nil
     }
 
     // MARK: - Sync internals
@@ -528,9 +568,6 @@ final class ClipboardBridge: ObservableObject {
         case .files(let paths):
             guard core.clipboardFileSyncEnabled && core.remoteFileTransferAllowed else { return }
             core.pushClipboardFiles(paths)
-            if showSentNotice {
-                showNotice(.filesSent(count: paths.count), duration: .seconds(2.2))
-            }
         case .items(let items):
             guard core.remoteClipboardAllowed else { return }
             core.pushClipboard(items)
@@ -560,40 +597,6 @@ final class ClipboardBridge: ObservableObject {
         else { return }
         lastObservedChangeCount = pasteboard.changeCount
         showNotice(.filesReady, duration: .seconds(3.5))
-        startFileProgressWatcher()
-    }
-
-    private func startFileProgressWatcher() {
-        fileProgressTask?.cancel()
-        fileProgressTask = Task { [weak self] in
-            var idleTicks = 0
-            var sawActive = false
-            while !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(300))
-                guard !Task.isCancelled, let self, let core = self.core, self.isSessionAttached else { break }
-                let status = await core.fetchClipboardFileStatus()
-                guard !Task.isCancelled else { break }
-                if let status, status.active {
-                    sawActive = true
-                    idleTicks = 0
-                    self.fileProgress = status
-                } else if let status, sawActive, status.isFailed, let error = status.error, !error.isEmpty {
-                    self.fileProgress = nil
-                    self.showNotice(.filePasteFailed(error), duration: .seconds(4.0))
-                    break
-                } else if sawActive {
-                    self.fileProgress = nil
-                    break
-                } else {
-                    // Keep watching for ~45s after remote files are copied in case the user
-                    // switches to Finder and pastes them.
-                    idleTicks += 1
-                    if idleTicks >= 150 {
-                        break
-                    }
-                }
-            }
-        }
     }
 
     private func showNotice(_ newNotice: ClipboardNotice, duration: Duration) {

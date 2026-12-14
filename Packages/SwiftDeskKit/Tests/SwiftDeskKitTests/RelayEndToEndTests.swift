@@ -90,6 +90,7 @@ final class RelayEndToEndTests: XCTestCase {
 
         let host = SwiftDeskHost(
             configuration: SwiftDeskHostConfiguration(
+                files: testFileHandlers(),
                 identity: hostID,
                 hostName: "Relay Test Mac",
                 port: 0,
@@ -143,6 +144,7 @@ final class RelayEndToEndTests: XCTestCase {
 
         let client = SwiftDeskClient(
             configuration: SwiftDeskClientConfiguration(
+                files: testFileHandlers(),
                 identity: clientID,
                 clientName: "External iPad Viewer",
                 password: hostPassword,
@@ -180,6 +182,7 @@ final class RelayEndToEndTests: XCTestCase {
         let info = try await client.connectViaRelay(relayConfig, targetDeviceID: hostID.deviceID)
         XCTAssertEqual(info.hostDeviceID, hostID.deviceID)
         XCTAssertEqual(info.hostName, "Relay Test Mac")
+        try await checkFileUpload(client)
 
         let rtt = try await client.ping()
         XCTAssertGreaterThanOrEqual(rtt, 0.0)

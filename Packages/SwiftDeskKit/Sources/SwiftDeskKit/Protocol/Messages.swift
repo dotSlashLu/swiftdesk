@@ -76,6 +76,8 @@ public struct SessionPreferences: Codable, Sendable, Equatable {
     public var initialBitrateBps: Int
     public var audioEnabled: Bool
     public var clipboardEnabled: Bool
+    public var fileTransferRequested: Bool?
+    public var fileTransferAccepted: Bool?
     public var adaptiveDisplay: Bool
 
     public init(

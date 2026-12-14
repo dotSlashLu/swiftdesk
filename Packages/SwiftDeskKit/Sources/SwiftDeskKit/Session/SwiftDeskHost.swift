@@ -8,6 +8,7 @@ import Network
 
 /// Configuration for running a `SwiftDeskHost`.
 public struct SwiftDeskHostConfiguration: @unchecked Sendable {
+    public var files: FileTransferHandlers?
     public var identity: DeviceIdentity
     public var hostName: String
     public var port: UInt16
@@ -21,6 +22,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
     public var onClipboard: (@Sendable (ClipboardPayload) -> Void)?
 
     public init(
+        files: FileTransferHandlers? = nil,
         identity: DeviceIdentity,
         hostName: String,
         port: UInt16 = SwiftDeskProtocol.defaultPort,
@@ -33,6 +35,7 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
         onInputEvent: (@Sendable (RemoteInputEvent) -> Void)? = nil,
         onClipboard: (@Sendable (ClipboardPayload) -> Void)? = nil
     ) {
+        self.files = files
         self.identity = identity
         self.hostName = hostName
         self.port = port
@@ -190,6 +193,7 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var cursorMonitor: CursorMonitor?
     #endif
     private var isAuthenticated = false
+    private var filePipe: FilePipe?
     private let rate = AdaptiveVideoRate()
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
@@ -249,6 +253,7 @@ private final class ActivePeerSession: @unchecked Sendable {
         }
         curMon?.stop()
         #endif
+        lock.withLock { filePipe }?.close()
         displayRequests.continuation.finish()
         enc?.invalidate()
         ctrl?.close()
@@ -285,7 +290,15 @@ private final class ActivePeerSession: @unchecked Sendable {
             case .audio:
                 await attachAudioStream(channel)
             case .bulk:
-                channel.close()
+                let pipe = lock.withLock { () -> FilePipe? in
+                    guard !stopped, isAuthenticated, negotiated.fileTransferAccepted == true,
+                          filePipe == nil, let files = config.files else { return nil }
+                    let pipe = FilePipe(files, channel: channel) { try await channel.sendFrame($0) }
+                    filePipe = pipe
+                    return pipe
+                }
+                guard let pipe else { channel.close(); return }
+                await pipe.read()
             }
         } catch {
             // Stream closed or failed before classification.
@@ -336,7 +349,8 @@ private final class ActivePeerSession: @unchecked Sendable {
             }
 
             let displays = await config.frameSource.availableDisplays()
-            let negotiatedPrefs = hello.preferences
+            var negotiatedPrefs = hello.preferences
+            negotiatedPrefs.fileTransferAccepted = config.files != nil && negotiatedPrefs.fileTransferRequested == true
             lock.withLock {
                 self.negotiated = negotiatedPrefs
                 self.isAuthenticated = true
@@ -386,6 +400,14 @@ private final class ActivePeerSession: @unchecked Sendable {
             trackTask(task)
 
         case .input(let event):
+            if case .keyDown(8, let modifiers, _) = event, modifiers == .command,
+               let copy = config.files?.copiedFiles, let pipe = lock.withLock({ filePipe }) {
+                let result = await copy()
+                Task {
+                    let urls = await result.value
+                    if !urls.isEmpty { try? await pipe.transfer.upload(urls) }
+                }
+            }
             config.onInputEvent?(event)
 
         case .clipboard(let payload):
@@ -636,6 +658,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
     #if os(macOS)
     private var cursorMonitor: CursorMonitor?
     #endif
+    private var filePipe: FilePipe?
     private let rate = AdaptiveVideoRate()
     private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
@@ -686,6 +709,7 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
         }
         curMon?.stop()
         #endif
+        lock.withLock { filePipe }?.close()
         displayRequests.continuation.finish()
         enc?.invalidate()
         tunnel.close()
@@ -747,8 +771,14 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             }
 
             let displays = await config.frameSource.availableDisplays()
-            let prefs = hello.preferences
-            lock.withLock { self.negotiated = prefs }
+            var prefs = hello.preferences
+            prefs.fileTransferAccepted = config.files != nil && prefs.fileTransferRequested == true
+            lock.withLock {
+                self.negotiated = prefs
+                if let files = config.files, prefs.fileTransferAccepted == true {
+                    filePipe = FilePipe(files) { [tunnel] in try await tunnel.send(kind: .bulk, payload: $0) }
+                }
+            }
 
             try await sendControl(.serverAuthResult(
                 ServerAuthResult(
@@ -819,6 +849,10 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             // Step 4: Control message reader loop
             while !Task.isCancelled {
                 let (kind, payload) = try await tunnel.receive()
+                if kind == .bulk {
+                    lock.withLock { filePipe }?.enqueue(payload)
+                    continue
+                }
                 guard kind == .control else { continue }
                 let msg = try WireCodec.decodeControl(payload)
                 try await handleControlMessage(msg)
@@ -851,6 +885,14 @@ private final class ActiveRelayPeerSession: @unchecked Sendable {
             }
             trackTask(task)
         case .input(let event):
+            if case .keyDown(8, let modifiers, _) = event, modifiers == .command,
+               let copy = config.files?.copiedFiles, let pipe = lock.withLock({ filePipe }) {
+                let result = await copy()
+                Task {
+                    let urls = await result.value
+                    if !urls.isEmpty { try? await pipe.transfer.upload(urls) }
+                }
+            }
             config.onInputEvent?(event)
         case .clipboard(let payload):
             config.onClipboard?(payload)

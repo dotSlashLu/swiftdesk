@@ -6,6 +6,7 @@ import Foundation
 import Network
 
 public struct SwiftDeskClientConfiguration: Sendable {
+    public var files: FileTransferHandlers?
     public var identity: DeviceIdentity
     public var clientName: String
     public var password: String
@@ -13,12 +14,14 @@ public struct SwiftDeskClientConfiguration: Sendable {
     public var preferences: SessionPreferences
 
     public init(
+        files: FileTransferHandlers? = nil,
         identity: DeviceIdentity,
         clientName: String,
         password: String = "",
         expectedHostDeviceID: String? = nil,
         preferences: SessionPreferences = SessionPreferences()
     ) {
+        self.files = files
         self.identity = identity
         self.clientName = clientName
         self.password = password
@@ -46,6 +49,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
     private var controlChannel: QUICStreamChannel?
     private var videoChannel: QUICStreamChannel?
     private var audioChannel: QUICStreamChannel?
+    private var filePipe: FilePipe?
     private var videoDecoder: HardwareVideoDecoder?
     private var audioDecoder: AudioToolboxDecoder?
     private var tasks: [Task<Void, Never>] = []
@@ -86,6 +90,23 @@ public final class SwiftDeskClient: @unchecked Sendable {
         lock.unlock()
     }
 
+    private var requestedPreferences: SessionPreferences {
+        var prefs = config.preferences
+        prefs.fileTransferRequested = config.files != nil
+        prefs.fileTransferAccepted = nil
+        return prefs
+    }
+
+    public func sendFiles(_ urls: [URL]) async throws {
+        guard let pipe = lock.withLock({ filePipe }) else { throw FileTransferError.refused }
+        try await pipe.transfer.upload(urls)
+    }
+
+    public func cancelFiles() async {
+        let pipe = lock.withLock { filePipe }
+        await pipe?.transfer.cancel()
+    }
+
     public func connect(host: String, port: UInt16 = SwiftDeskProtocol.defaultPort) async throws -> ConnectedSessionInfo {
         guard let nwPort = NWEndpoint.Port(rawValue: port) else {
             throw QUICTransportError.connectionFailed("Invalid port \(port).")
@@ -108,7 +129,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
             clientPublicKey: config.identity.publicKeyData,
             clientName: config.clientName,
             clientNonce: clientNonce,
-            preferences: config.preferences
+            preferences: requestedPreferences
         )
         try await control.sendControl(.clientHello(hello))
 
@@ -163,6 +184,16 @@ public final class SwiftDeskClient: @unchecked Sendable {
             self.audioDecoder = aDecoder
         }
 
+        if let files = config.files, result.negotiated.fileTransferAccepted == true {
+            let channel = try await tunnel.openStream(kind: .bulk, maxFrameBytes: FileTransfer.maxFrame)
+            let pipe = FilePipe(files, channel: channel) { try await channel.sendFrame($0) }
+            let reader = Task { await pipe.read() }
+            lock.withLock {
+                filePipe = pipe
+                tasks.append(reader)
+            }
+        }
+
         // Step 3: Spawn independent reader loops (zero head-of-line blocking across streams)
         let controlTask = Task<Void, Never> { [weak self] in
             guard let self else { return }
@@ -213,7 +244,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
                 clientPublicKey: config.identity.publicKeyData,
                 clientName: config.clientName,
                 clientNonce: clientNonce,
-                preferences: config.preferences
+                preferences: requestedPreferences
             )
             try await e2eeTunnel.send(kind: .control, payload: WireCodec.encodeControl(.clientHello(hello)))
 
@@ -251,6 +282,9 @@ public final class SwiftDeskClient: @unchecked Sendable {
             let aDecoder = result.negotiated.audioEnabled ? (try? AudioToolboxDecoder()) : nil
 
             lock.withLock {
+                if let files = config.files, result.negotiated.fileTransferAccepted == true {
+                    filePipe = FilePipe(files) { try await e2eeTunnel.send(kind: .bulk, payload: $0) }
+                }
                 self.relayTunnel = e2eeTunnel
                 self.videoDecoder = vDecoder
                 self.audioDecoder = aDecoder
@@ -461,7 +495,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
                         cb?(pcm)
                     }
                 case .bulk:
-                    break
+                    lock.withLock { filePipe }?.enqueue(payload)
                 }
             }
         } catch {
@@ -569,6 +603,8 @@ public final class SwiftDeskClient: @unchecked Sendable {
 
     private func teardown(error: Error?) {
         lock.lock()
+        let pipe = filePipe
+        filePipe = nil
         let currentTunnel = tunnel
         let currentRelay = relayTunnel
         let ctrl = controlChannel
@@ -599,6 +635,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
         for (_, cont) in resizes { cont.resume(throwing: error ?? StreamIOError.closed) }
         for (_, cont) in pings { cont.resume(throwing: error ?? StreamIOError.closed) }
         for t in runningTasks { t.cancel() }
+        pipe?.close()
         vDec?.invalidate()
         ctrl?.close()
         vid?.close()

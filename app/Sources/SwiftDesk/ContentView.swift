@@ -136,6 +136,7 @@ struct ContentView: View {
                         onWillPaste: {
                             clipboard.prepareForRemotePaste()
                         },
+                        onDropFiles: { clipboard.dropFiles($0) },
                         onPasteAsKeystrokes: {
                             clipboard.pasteLocalTextAsKeystrokes()
                         },

@@ -140,7 +140,8 @@ final class RemoteViewNSView: NSView {
     var onTopTriggerZoneChange: ((Bool) -> Void)?
     var onCanvasInteraction: (() -> Void)?
     var onFocusChange: ((Bool) -> Void)?
-    var onWillPaste: (() -> Void)?
+    var onWillPaste: (() -> Bool)?
+    var onDropFiles: (([URL]) -> Bool)?
     var onPasteAsKeystrokes: (() -> Void)?
     var onSystemShortcutCaptureChange: ((Bool) -> Void)?
     var acceptsKeyboardInput = false {
@@ -181,6 +182,7 @@ final class RemoteViewNSView: NSView {
         self.metalRenderer = MetalVideoRenderer()
         self.fallbackImageLayer = self.metalRenderer == nil ? CALayer() : nil
         super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
         wantsLayer = true
         layer?.backgroundColor = NSColor.black.cgColor
         if let metalRenderer {
@@ -477,6 +479,16 @@ final class RemoteViewNSView: NSView {
         sendInput(payload)
     }
 
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsKeyboardInput && sender.draggingSourceOperationMask.contains(.copy) ? .copy : []
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        guard acceptsKeyboardInput, let urls = sender.draggingPasteboard.readObjects(
+            forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] else { return false }
+        return onDropFiles?(urls) == true
+    }
+
     override func keyDown(with event: NSEvent) {
         sendKey(event)
     }
@@ -499,7 +511,7 @@ final class RemoteViewNSView: NSView {
                 return true
             }
             if ClipboardPolicy.isPasteShortcut(keyCode: event.keyCode, modifiers: event.modifierFlags) {
-                onWillPaste?()
+                if onWillPaste?() == true { return true }
             }
         }
         reconcileModifiers(with: event.modifierFlags, ignoring: event.keyCode)
@@ -847,7 +859,8 @@ struct RemoteDesktopView<TopBar: View, LeadingOverlay: View>: View {
     var onTopTriggerZoneChange: ((Bool) -> Void)? = nil
     var onCanvasInteraction: (() -> Void)? = nil
     var onFocusChange: ((Bool) -> Void)? = nil
-    var onWillPaste: (() -> Void)? = nil
+    var onWillPaste: (() -> Bool)? = nil
+    var onDropFiles: (([URL]) -> Bool)?
     var onPasteAsKeystrokes: (() -> Void)? = nil
     var onSystemShortcutCaptureChange: ((Bool) -> Void)? = nil
     let onInput: ([String: Any]) -> Bool
@@ -866,6 +879,7 @@ struct RemoteDesktopView<TopBar: View, LeadingOverlay: View>: View {
             onCanvasInteraction: onCanvasInteraction,
             onFocusChange: onFocusChange,
             onWillPaste: onWillPaste,
+            onDropFiles: onDropFiles,
             onPasteAsKeystrokes: onPasteAsKeystrokes,
             onSystemShortcutCaptureChange: onSystemShortcutCaptureChange,
             onInput: onInput,
@@ -886,7 +900,8 @@ struct RemoteImageView: NSViewRepresentable {
     let onTopTriggerZoneChange: ((Bool) -> Void)?
     let onCanvasInteraction: (() -> Void)?
     let onFocusChange: ((Bool) -> Void)?
-    let onWillPaste: (() -> Void)?
+    let onWillPaste: (() -> Bool)?
+    let onDropFiles: (([URL]) -> Bool)?
     let onPasteAsKeystrokes: (() -> Void)?
     let onSystemShortcutCaptureChange: ((Bool) -> Void)?
     let onInput: ([String: Any]) -> Bool
@@ -902,6 +917,7 @@ struct RemoteImageView: NSViewRepresentable {
         view.onCanvasInteraction = onCanvasInteraction
         view.onFocusChange = onFocusChange
         view.onWillPaste = onWillPaste
+        view.onDropFiles = onDropFiles
         view.onPasteAsKeystrokes = onPasteAsKeystrokes
         view.onSystemShortcutCaptureChange = onSystemShortcutCaptureChange
         view.displays = displays
@@ -920,6 +936,7 @@ struct RemoteImageView: NSViewRepresentable {
         view.onCanvasInteraction = onCanvasInteraction
         view.onFocusChange = onFocusChange
         view.onWillPaste = onWillPaste
+        view.onDropFiles = onDropFiles
         view.onPasteAsKeystrokes = onPasteAsKeystrokes
         view.onSystemShortcutCaptureChange = onSystemShortcutCaptureChange
         view.displays = displays
@@ -948,6 +965,7 @@ struct RemoteImageView: NSViewRepresentable {
         view.onCanvasInteraction = nil
         view.onFocusChange = nil
         view.onWillPaste = nil
+        view.onDropFiles = nil
         view.onPasteAsKeystrokes = nil
         view.onSystemShortcutCaptureChange = nil
     }
