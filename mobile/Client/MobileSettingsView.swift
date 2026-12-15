@@ -15,8 +15,6 @@ struct MobileSettingsView: View {
                         Text("Self-Hosted").tag(true)
                     }
                     .pickerStyle(.segmented)
-                    .listRowBackground(Color.clear)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
 
                     if prefs.server.useCustomServer {
                         VStack(alignment: .leading, spacing: 6) {
@@ -57,22 +55,14 @@ struct MobileSettingsView: View {
                             }
                         }
                         .padding(.vertical, 2)
-                    } else {
-                        Label {
-                            Text("Direct IP mode connects over LAN or VPN without any third-party relay. Switch to Self-Hosted to configure your own server.")
-                                .font(.footnote)
-                                .foregroundStyle(.secondary)
-                        } icon: {
-                            Image(systemName: "network")
-                                .foregroundStyle(MobileTheme.accent)
-                        }
-                        .padding(.vertical, 4)
                     }
                 } header: {
-                    Text("SwiftDesk Relay")
+                    Text("Network")
                 } footer: {
                     if prefs.server.useCustomServer {
                         Text("Enter a domain like relay.example.com (uses wss:// on port 443) or ws://host:port for local testing. All video, audio, and input remain end-to-end encrypted.")
+                    } else {
+                        Text("Connect directly over LAN or VPN. Choose Self-Hosted to use your own relay.")
                     }
                 }
 
@@ -89,8 +79,6 @@ struct MobileSettingsView: View {
                             Text(mode.title).tag(mode)
                         }
                     }
-                    .pickerStyle(.segmented)
-
                     Picker("Frame Rate", selection: $prefs.targetFPS) {
                         Text(prefs.autoFPSLabel).tag(Int32(0))
                         Text("120 fps").tag(Int32(120))
@@ -120,8 +108,6 @@ struct MobileSettingsView: View {
                             Label(mode.title, systemImage: mode.icon).tag(mode)
                         }
                     }
-                    .pickerStyle(.segmented)
-
                     if prefs.inputMode == .trackpad {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
@@ -150,7 +136,8 @@ struct MobileSettingsView: View {
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
+            .scrollContentBackground(.hidden)
+            .background(MobileTheme.background)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -158,8 +145,6 @@ struct MobileSettingsView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
         .tint(MobileTheme.accent)
     }
 }

@@ -7,12 +7,13 @@ struct SwiftDeskMobileApp: App {
     }
 }
 
-private struct MobileRootView: View {
+struct MobileRootView: View {
     @StateObject private var session = MobileSession()
     @StateObject private var prefs = MobilePreferences()
     @AppStorage("mobile.lastAddress") private var savedAddress = ""
     @AppStorage("mobile.clientID") private var clientID = ""
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var focus: Field?
     @State private var address = ""
     @State private var password = ""
@@ -109,127 +110,130 @@ private struct MobileRootView: View {
                 break
             }
         }
-        .preferredColorScheme(.dark)
         .tint(MobileTheme.accent)
     }
 
+    @ViewBuilder
     private var connectScreen: some View {
+        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .pad {
+            // Let the navigation bar negotiate space with iPad window controls.
+            NavigationStack {
+                connectionContent(inlineHeader: false)
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .topBarLeading) {
+                            brand.fixedSize().dynamicTypeSize(...DynamicTypeSize.xLarge)
+                        }
+                            .sharedBackgroundVisibility(.hidden)
+                        ToolbarItem(placement: .topBarTrailing) {
+                            settingsButton.frame(maxWidth: 140, alignment: .trailing)
+                        }
+                            .sharedBackgroundVisibility(.hidden)
+                    }
+            }
+        } else {
+            connectionContent(inlineHeader: true)
+        }
+    }
+
+    private func connectionContent(inlineHeader: Bool) -> some View {
         GeometryReader { geometry in
-            let wide = geometry.size.width > 820
-            ZStack {
-                ambientBackground
-                ScrollView {
-                    VStack(alignment: .leading, spacing: wide ? 28 : 22) {
-                        topHeader
-                        if wide {
-                            HStack(alignment: .top, spacing: 26) {
-                                connectCard
-                                    .frame(width: min(430, geometry.size.width * 0.44))
-                                savedHostsPanel
-                                    .frame(maxWidth: .infinity)
-                            }
-                        } else {
-                            VStack(alignment: .leading, spacing: 22) {
-                                connectCard
-                                savedHostsPanel
-                            }
-                            .frame(maxWidth: 560)
-                            .frame(maxWidth: .infinity)
+            let wide = geometry.size.width >= 700 && !dynamicTypeSize.isAccessibilitySize
+            ScrollView {
+                VStack(alignment: .leading, spacing: wide ? 28 : 20) {
+                    if inlineHeader {
+                        HStack(spacing: 8) {
+                            brand
+                            Spacer(minLength: 4)
+                            settingsButton
                         }
                     }
-                    .padding(.horizontal, wide ? 40 : 20)
-                    .padding(.top, wide ? 28 : 16)
-                    .padding(.bottom, 36)
+                    connectionHeading(wide: wide)
+                    connectCard(wide: wide)
+                    savedHostsPanel
                 }
-                .scrollDismissesKeyboard(.interactively)
+                .frame(maxWidth: wide ? 820 : 540)
+                .padding(.horizontal, wide ? 36 : 18)
+                .padding(.top, wide ? 24 : 8)
+                .padding(.bottom, 32)
+                .frame(maxWidth: .infinity)
             }
+            .scrollDismissesKeyboard(.interactively)
         }
-        .preferredColorScheme(.dark)
-        .tint(MobileTheme.accent)
+        .background(MobileTheme.background.ignoresSafeArea())
     }
 
-    private var ambientBackground: some View {
-        ZStack {
-            LinearGradient(colors: [MobileTheme.bgTop, MobileTheme.bgBottom],
-                           startPoint: .topLeading, endPoint: .bottomTrailing)
-            RadialGradient(
-                colors: [MobileTheme.accentStrong.opacity(0.22), .clear],
-                center: .topLeading,
-                startRadius: 20,
-                endRadius: 520
-            )
-            RadialGradient(
-                colors: [Color(red: 0.14, green: 0.52, blue: 0.72).opacity(0.14), .clear],
-                center: .bottomTrailing,
-                startRadius: 30,
-                endRadius: 460
-            )
+    private var brand: some View {
+        HStack(spacing: 8) {
+            Image("BrandMark")
+                .resizable()
+                .scaledToFit()
+                .frame(width: 32, height: 32)
+                .accessibilityHidden(true)
+            Text("SwiftDesk")
+                .font(.system(.headline, design: .rounded, weight: .semibold))
+                .layoutPriority(1)
         }
-        .ignoresSafeArea()
     }
 
-    private var topHeader: some View {
-        HStack(spacing: 14) {
-            HStack(spacing: 12) {
-                Image("BrandMark")
-                    .resizable()
-                    .scaledToFit()
-                    .frame(width: 38, height: 38)
-                    .shadow(color: MobileTheme.accentStrong.opacity(0.32), radius: 10, y: 4)
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("SwiftDesk")
-                        .font(.system(size: 20, weight: .bold, design: .rounded))
-                        .foregroundStyle(.white)
-                    Text("Your Macs, connected")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                }
-            }
-
-            Spacer(minLength: 8)
-
-            Button {
-                showSettings = true
-            } label: {
-                HStack(spacing: 7) {
-                    Circle()
-                        .fill(prefs.server.isSelfHostedActive ? Color.green : MobileTheme.accent)
-                        .frame(width: 7, height: 7)
+    private var settingsButton: some View {
+        Button {
+            showSettings = true
+        } label: {
+            HStack(spacing: 10) {
+                if !dynamicTypeSize.isAccessibilitySize {
                     Text(prefs.server.badgeSummary)
-                        .font(.caption.weight(.medium))
-                        .lineLimit(1)
-                    Image(systemName: "gearshape.fill")
-                        .font(.caption)
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
                 }
-                .foregroundStyle(.white.opacity(0.92))
-                .padding(.horizontal, 13)
-                .padding(.vertical, 8)
-                .background(MobileTheme.cardElevated, in: Capsule())
-                .overlay(Capsule().strokeBorder(MobileTheme.cardBorder))
+                Image(systemName: "gearshape")
+                    .font(.body.weight(.medium))
+                    .frame(width: 36, height: 36)
+                    .background(MobileTheme.cardFill, in: Circle())
+                    .overlay(Circle().strokeBorder(MobileTheme.cardBorder))
             }
-            .buttonStyle(.plain)
-            .accessibilityIdentifier("connection.settings")
+            .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Settings")
+        .accessibilityValue(prefs.server.badgeSummary)
+        .accessibilityIdentifier("connection.settings")
+    }
+
+    private func connectionHeading(wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 7) {
+            let title = Text("Connect to a Mac.")
+                .font(.system(wide ? .largeTitle : .title, design: .rounded, weight: .semibold))
+                .accessibilityAddTraits(.isHeader)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 12) {
+                    title
+                    MobileConnectionSketch()
+                }
+                HStack(spacing: 8) {
+                    title
+                    MobileConnectionSketch()
+                        .scaleEffect(0.8)
+                        .frame(width: 92, height: 31)
+                }
+                title
+            }
+            Text("Find your password in “Share This Mac”.")
+                .font(.subheadline)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private var connectCard: some View {
-        VStack(alignment: .leading, spacing: 20) {
-            VStack(alignment: .leading, spacing: 5) {
-                Text("Connect to a Mac")
-                    .font(.system(size: 24, weight: .bold, design: .rounded))
-                    .accessibilityAddTraits(.isHeader)
-                Text("Enter your Mac’s IP address, hostname, Tailscale name, or SwiftDesk Device ID.")
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-
+    private func connectCard(wide: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 16) {
             if session.phase == .verification || session.phase == .authenticating {
                 verificationForm
             } else {
-                addressForm
+                addressForm(wide: wide)
             }
 
             if case let .failed(message) = session.phase {
@@ -241,7 +245,7 @@ private struct MobileRootView: View {
                             .padding(.top, 1)
                         Text(message)
                             .font(.footnote)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(.primary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     if shouldSuggestForceRelay(for: message) {
@@ -273,95 +277,17 @@ private struct MobileRootView: View {
                 .accessibilityIdentifier("connection.error")
             }
         }
-        .padding(24)
-        .background(MobileTheme.cardFill, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 24, style: .continuous)
-                .strokeBorder(MobileTheme.cardBorder)
-        }
+        .padding(wide ? 24 : 18)
+        .deskCard()
     }
 
-    private var addressForm: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("Mac ID or Address")
-                        .font(.subheadline.weight(.semibold))
-                    Spacer()
-                    targetBadge
-                }
-                HStack(spacing: 8) {
-                    Image(systemName: targetKind == .peerID ? "number" : "network")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    TextField("123 456 789 or mac-mini.local", text: $address)
-                        .textContentType(.URL)
-                        .keyboardType(.URL)
-                        .textInputAutocapitalization(.never)
-                        .autocorrectionDisabled()
-                        .font(.body.monospaced())
-                        .focused($focus, equals: .address)
-                        .submitLabel(.next)
-                        .onSubmit { focus = .password }
-                        .accessibilityIdentifier("connection.address")
-                        .disabled(session.phase == .connecting)
-                    if !address.isEmpty && session.phase != .connecting {
-                        Button {
-                            address = ""
-                        } label: {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundStyle(.secondary)
-                        }
-                        .buttonStyle(.plain)
-                    }
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 50)
-                .background(MobileTheme.fieldFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(focus == .address ? MobileTheme.accent.opacity(0.75) : MobileTheme.cardBorder)
-                }
-            }
-
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Connection Password")
-                    .font(.subheadline.weight(.semibold))
-                HStack(spacing: 8) {
-                    Image(systemName: "key.fill")
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                    Group {
-                        if showPassword {
-                            TextField("Password shown on your Mac", text: $password)
-                        } else {
-                            SecureField("Password shown on your Mac", text: $password)
-                        }
-                    }
-                    .textContentType(.password)
-                    .keyboardType(.asciiCapable)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                    .focused($focus, equals: .password)
-                    .submitLabel(.go)
-                    .onSubmit(connect)
-                    .accessibilityIdentifier("connection.password")
-                    .disabled(session.phase == .connecting)
-                    Button {
-                        showPassword.toggle()
-                    } label: {
-                        Image(systemName: showPassword ? "eye.slash" : "eye")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-                .padding(.horizontal, 14)
-                .frame(minHeight: 50)
-                .background(MobileTheme.fieldFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 14, style: .continuous)
-                        .strokeBorder(focus == .password ? MobileTheme.accent.opacity(0.75) : MobileTheme.cardBorder)
-                }
+    private func addressForm(wide: Bool) -> some View {
+        let fields = wide ? AnyLayout(HStackLayout(alignment: .top, spacing: 18))
+                          : AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+        return VStack(alignment: .leading, spacing: 16) {
+            fields {
+                addressField
+                passwordField
             }
 
             if targetKind == .peerID {
@@ -380,7 +306,7 @@ private struct MobileRootView: View {
             if session.phase == .connecting {
                 HStack(spacing: 12) {
                     ProgressView()
-                        .tint(.white)
+                        .tint(MobileTheme.accent)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(targetKind == .peerID ? "Connecting via \(prefs.server.badgeSummary)…" : "Connecting directly…")
                             .font(.subheadline.weight(.medium))
@@ -394,78 +320,125 @@ private struct MobileRootView: View {
                         .controlSize(.small)
                 }
                 .padding(14)
-                .background(MobileTheme.cardElevated, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(MobileTheme.fieldFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             } else {
-                Button(action: connect) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "bolt.horizontal.fill")
-                            .font(.subheadline.weight(.semibold))
-                        Text("Connect")
-                            .font(.body.weight(.semibold))
-                    }
-                    .foregroundStyle(.white)
-                    .frame(maxWidth: .infinity)
-                    .frame(height: 50)
-                    .background(
-                        LinearGradient(
-                            colors: canConnect
-                                ? [MobileTheme.accent, MobileTheme.accentStrong]
-                                : [Color.white.opacity(0.14), Color.white.opacity(0.10)],
-                            startPoint: .leading,
-                            endPoint: .trailing
-                        ),
-                        in: RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    )
-                    .shadow(color: canConnect ? MobileTheme.accentStrong.opacity(0.35) : .clear, radius: 12, y: 5)
-                }
-                .buttonStyle(.plain)
-                .disabled(!canConnect)
-                .accessibilityIdentifier("connection.connect")
-            }
-
-            Button {
-                showSettings = true
-            } label: {
-                HStack(spacing: 8) {
-                    Image(systemName: "slider.horizontal.3")
-                        .font(.caption)
-                        .foregroundStyle(MobileTheme.accent)
-                    Text(prefs.streamSummary)
-                        .font(.caption.weight(.medium).monospacedDigit())
+                let actions = wide ? AnyLayout(HStackLayout(spacing: 20))
+                                   : AnyLayout(VStackLayout(spacing: 10))
+                actions {
+                    Button {
+                        showSettings = true
+                    } label: {
+                        HStack(spacing: 9) {
+                            Image(systemName: "slider.horizontal.3")
+                                .foregroundStyle(MobileTheme.accent)
+                            Text(prefs.streamSummary)
+                                .monospacedDigit()
+                            if !wide { Spacer(minLength: 4) }
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                        }
+                        .font(.footnote)
                         .foregroundStyle(.secondary)
-                    Spacer()
-                    Text("Configure")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(MobileTheme.accent)
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Stream settings")
+                    .accessibilityValue(prefs.streamSummary)
+
+                    if wide { Spacer(minLength: 0) }
+
+                    Button(action: connect) {
+                        HStack(spacing: 8) {
+                            Text("Connect")
+                            Image(systemName: "arrow.up.right")
+                                .font(.subheadline.weight(.semibold))
+                        }
+                    }
+                    .buttonStyle(ConnectButtonStyle())
+                    .frame(maxWidth: wide ? 164 : .infinity)
+                    .disabled(!canConnect)
+                    .accessibilityIdentifier("connection.connect")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 9)
-                .background(Color.white.opacity(0.04), in: RoundedRectangle(cornerRadius: 11, style: .continuous))
             }
-            .buttonStyle(.plain)
         }
     }
 
-    @ViewBuilder
-    private var targetBadge: some View {
-        switch targetKind {
-        case .empty:
-            EmptyView()
-        case .directIP:
-            Label("Direct IP", systemImage: "wifi")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(.cyan)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(Color.cyan.opacity(0.14), in: Capsule())
-        case .peerID:
-            Label(prefs.server.isSelfHostedActive ? "Self-Hosted Relay" : "Device ID",
-                  systemImage: "lock.shield.fill")
-                .font(.caption2.weight(.semibold))
-                .foregroundStyle(MobileTheme.accent)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(MobileTheme.accent.opacity(0.16), in: Capsule())
+    private var addressField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("Device ID or address")
+                    .font(.subheadline.weight(.semibold))
+                Spacer(minLength: 4)
+                if targetKind != .empty {
+                    Text(targetKind == .directIP ? "Direct IP" : "Device ID")
+                        .font(.caption.weight(.medium))
+                        .foregroundStyle(MobileTheme.accent)
+                }
+            }
+            HStack(spacing: 4) {
+                TextField("IP address or hostname", text: $address)
+                    .textContentType(.URL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .focused($focus, equals: .address)
+                    .submitLabel(.next)
+                    .onSubmit { focus = .password }
+                    .accessibilityIdentifier("connection.address")
+                    .disabled(session.phase == .connecting)
+                if !address.isEmpty && session.phase != .connecting {
+                    Button {
+                        address = ""
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                            .contentShape(Rectangle())
+                    }
+                    .padding(.trailing, -12)
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear address")
+                }
+            }
+            .deskField(focused: focus == .address)
+        }
+    }
+
+    private var passwordField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Connection password")
+                .font(.subheadline.weight(.semibold))
+            HStack(spacing: 4) {
+                Group {
+                    if showPassword {
+                        TextField("Enter password", text: $password)
+                    } else {
+                        SecureField("Enter password", text: $password)
+                    }
+                }
+                .textContentType(.password)
+                .keyboardType(.asciiCapable)
+                .textInputAutocapitalization(.never)
+                .autocorrectionDisabled()
+                .focused($focus, equals: .password)
+                .submitLabel(.go)
+                .onSubmit(connect)
+                .accessibilityIdentifier("connection.password")
+                .disabled(session.phase == .connecting)
+                Button {
+                    showPassword.toggle()
+                } label: {
+                    Image(systemName: showPassword ? "eye.slash" : "eye")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .padding(.trailing, -12)
+                .buttonStyle(.plain)
+                .accessibilityLabel(showPassword ? "Hide password" : "Show password")
+            }
+            .deskField(focused: focus == .password)
         }
     }
 
@@ -479,13 +452,10 @@ private struct MobileRootView: View {
                     .textContentType(.oneTimeCode)
                     .font(.title3.monospaced())
                     .focused($focus, equals: .verification)
-                    .padding(.horizontal, 14)
-                    .frame(minHeight: 50)
-                    .background(MobileTheme.fieldFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay(RoundedRectangle(cornerRadius: 14, style: .continuous).strokeBorder(MobileTheme.cardBorder))
+                    .deskField(focused: focus == .verification)
             }
             if let message = session.verificationError {
-                Text(message).font(.footnote).foregroundStyle(.orange)
+                Text(message).font(.footnote).foregroundStyle(.red)
             }
             if session.phase == .authenticating {
                 HStack(spacing: 10) {
@@ -497,13 +467,8 @@ private struct MobileRootView: View {
                     session.verify(code)
                 } label: {
                     Text("Verify")
-                        .fontWeight(.semibold)
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .frame(height: 48)
-                        .background(MobileTheme.accentStrong, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(ConnectButtonStyle())
                 .disabled(code.utf8.count != 6)
             }
             Button("Cancel") { session.close() }
@@ -513,7 +478,8 @@ private struct MobileRootView: View {
     }
 
     private var savedHostsPanel: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        let hosts = filteredHosts
+        return VStack(alignment: .leading, spacing: 14) {
             if prefs.lanDiscoveryEnabled && !session.discoveredHosts.isEmpty {
                 Text("Local Network").font(.headline)
                 ForEach(session.discoveredHosts) { host in
@@ -524,17 +490,19 @@ private struct MobileRootView: View {
                         if password.isEmpty { focus = .password } else { connect() }
                     } label: {
                         HStack {
-                            Image(systemName: "desktopcomputer")
+                            Image(systemName: "desktopcomputer").foregroundStyle(MobileTheme.accent)
                             VStack(alignment: .leading) {
                                 Text(host.name).lineLimit(1)
                                 Text(host.deviceID).font(.caption.monospaced()).foregroundStyle(.secondary)
                             }
                             Spacer()
-                            Image(systemName: "arrow.up.right")
-                        }.contentShape(Rectangle())
+                            Image(systemName: "arrow.up.right").foregroundStyle(MobileTheme.accent)
+                        }
+                        .padding(16)
+                        .deskCard()
+                        .contentShape(Rectangle())
                     }.buttonStyle(.plain).disabled(session.phase == .connecting)
                 }
-                Divider()
             }
             HStack(spacing: 10) {
                 Text("Saved Macs")
@@ -543,9 +511,6 @@ private struct MobileRootView: View {
                     Text("\(prefs.hosts.count)")
                         .font(.caption.weight(.semibold).monospacedDigit())
                         .foregroundStyle(.secondary)
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 2)
-                        .background(Color.white.opacity(0.08), in: Capsule())
                 }
                 Spacer()
                 if prefs.hosts.contains(where: \.favorite) {
@@ -554,10 +519,8 @@ private struct MobileRootView: View {
                     } label: {
                         Label("Favorites", systemImage: favoritesOnly ? "star.fill" : "star")
                             .font(.caption.weight(.semibold))
-                            .foregroundStyle(favoritesOnly ? .yellow : .secondary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 6)
-                            .background(favoritesOnly ? Color.yellow.opacity(0.16) : Color.white.opacity(0.06), in: Capsule())
+                            .foregroundStyle(favoritesOnly ? MobileTheme.accent : .secondary)
+                            .frame(minHeight: 44)
                     }
                     .buttonStyle(.plain)
                 }
@@ -573,51 +536,43 @@ private struct MobileRootView: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                 }
-                .padding(.horizontal, 12)
-                .frame(height: 38)
-                .background(MobileTheme.fieldFill, in: RoundedRectangle(cornerRadius: 11, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 11, style: .continuous).strokeBorder(MobileTheme.cardBorder))
+                .deskField()
             }
 
-            if filteredHosts.isEmpty {
-                VStack(alignment: .leading, spacing: 12) {
-                    HStack(spacing: 10) {
-                        Image(systemName: "desktopcomputer")
-                            .font(.title3)
-                            .foregroundStyle(MobileTheme.accent)
-                        Text(prefs.hosts.isEmpty ? "Your recent Macs appear here" : "No matching Macs")
-                            .font(.subheadline.weight(.semibold))
-                    }
-                    Text("Connect over LAN, Tailscale, or Direct IP using native QUIC and hardware HEVC — end-to-end encrypted with Ed25519 device identities.")
-                        .font(.footnote)
+            if hosts.isEmpty {
+                HStack(spacing: 14) {
+                    Image(systemName: prefs.hosts.isEmpty ? "desktopcomputer" : "magnifyingglass")
+                        .font(.title2)
+                        .foregroundStyle(.secondary)
+                        .accessibilityHidden(true)
+                    Text(emptyHostsMessage)
+                        .font(.subheadline)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
-                    HStack(spacing: 10) {
-                        guidePill(icon: "bolt.horizontal.fill", text: "Native QUIC + HEVC")
-                        guidePill(icon: "arrow.up.left.and.arrow.down.right", text: "Fit to iPad")
-                    }
                 }
                 .padding(20)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(MobileTheme.cardFill, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(MobileTheme.cardBorder))
+                .deskCard()
             } else {
-                LazyVStack(spacing: 10) {
-                    ForEach(filteredHosts) { host in
+                LazyVStack(spacing: 0) {
+                    ForEach(hosts) { host in
                         savedHostRow(host)
+                        if host.id != hosts.last?.id {
+                            Divider().padding(.leading, 60)
+                        }
                     }
                 }
+                .deskCard()
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
     }
 
-    private func guidePill(icon: String, text: String) -> some View {
-        Label(text, systemImage: icon)
-            .font(.caption2.weight(.medium))
-            .foregroundStyle(.secondary)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(Color.white.opacity(0.05), in: Capsule())
+    private var emptyHostsMessage: String {
+        if !prefs.hosts.isEmpty { return "No matching Macs." }
+        return prefs.rememberHosts
+            ? "Macs you connect to will appear here."
+            : "Turn on “Remember Connected Macs” in Settings to save Macs here."
     }
 
     private func savedHostRow(_ host: MobileSavedHost) -> some View {
@@ -628,60 +583,49 @@ private struct MobileRootView: View {
             focus = .password
         } label: {
             HStack(spacing: 14) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12, style: .continuous)
-                        .fill(isSelected ? MobileTheme.accentStrong.opacity(0.28) : Color.white.opacity(0.07))
-                        .frame(width: 44, height: 44)
-                    Image(systemName: host.kind == .peerID ? "laptopcomputer" : "macmini")
-                        .font(.system(size: 18, weight: .medium))
-                        .foregroundStyle(isSelected ? MobileTheme.accent : .white.opacity(0.85))
-                }
+                Image(systemName: "desktopcomputer")
+                    .font(.title3)
+                    .foregroundStyle(MobileTheme.accent)
+                    .frame(width: 30)
 
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(host.displayName)
-                            .font(.subheadline.weight(.semibold))
-                            .foregroundStyle(.white)
+                            .font(.body.weight(.medium))
                             .lineLimit(1)
                         if host.favorite {
                             Image(systemName: "star.fill")
                                 .font(.caption2)
-                                .foregroundStyle(.yellow)
+                                .foregroundStyle(.orange)
                         }
                     }
-                    HStack(spacing: 8) {
-                        Text(host.subtitleAddress)
-                            .font(.caption.monospaced())
-                            .foregroundStyle(.secondary)
-                            .lineLimit(1)
+                    HStack(spacing: 6) {
+                        if host.displayName != host.subtitleAddress {
+                            Text(host.subtitleAddress).lineLimit(1).truncationMode(.middle)
+                        }
                         Text(host.kind == .peerID ? (host.forceRelay ? "Relay" : "ID") : "Direct IP")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(host.kind == .peerID ? MobileTheme.accent : .cyan)
-                            .padding(.horizontal, 6)
-                            .padding(.vertical, 2)
-                            .background((host.kind == .peerID ? MobileTheme.accent : Color.cyan).opacity(0.14), in: Capsule())
+                            .fixedSize()
+                    }
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                }
+                .layoutPriority(1)
+                Spacer(minLength: 0)
+                if let last = host.lastConnected {
+                    ViewThatFits(in: .horizontal) {
+                        Text(last, style: .relative)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Color.clear.frame(width: 0, height: 0)
                     }
                 }
-
-                Spacer(minLength: 8)
-
-                if let last = host.lastConnected {
-                    Text(last, style: .relative)
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
-                        .lineLimit(1)
-                }
-                Image(systemName: "chevron.right")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.tertiary)
+                Image(systemName: "arrow.up.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(MobileTheme.accent)
             }
-            .padding(14)
-            .background(isSelected ? MobileTheme.cardElevated : MobileTheme.cardFill,
-                        in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(isSelected ? MobileTheme.accent.opacity(0.55) : MobileTheme.cardBorder)
-            }
+            .padding(16)
+            .background(isSelected ? MobileTheme.selection : Color.clear)
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .contextMenu {
@@ -751,5 +695,19 @@ private struct MobileRootView: View {
             quality: prefs.imageQuality,
             audioEnabled: prefs.defaultAudioEnabled
         )
+    }
+}
+
+private struct ConnectButtonStyle: ButtonStyle {
+    @Environment(\.isEnabled) private var enabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .font(.body.weight(.semibold))
+            .foregroundStyle(enabled ? Color.white : MobileTheme.accent.opacity(0.84))
+            .frame(maxWidth: .infinity, minHeight: 48)
+            .background(enabled ? MobileTheme.action : MobileTheme.selection,
+                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .opacity(configuration.isPressed ? 0.75 : 1)
     }
 }

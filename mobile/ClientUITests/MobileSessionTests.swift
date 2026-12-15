@@ -3,6 +3,32 @@ import XCTest
 
 final class MobileSessionTests: XCTestCase {
     @MainActor
+    func testConnectionFormAndSettings() {
+        continueAfterFailure = false
+        XCUIDevice.shared.orientation = .portrait
+        let app = XCUIApplication()
+        app.launchArguments = ["-mobile.lastAddress", "mac-mini.local"]
+        app.launch()
+
+        let connect = app.buttons["connection.connect"]
+        XCTAssertTrue(connect.waitForExistence(timeout: 10))
+        XCTAssertFalse(connect.isEnabled)
+        app.buttons["connection.settings"].tap()
+        let done = app.buttons["Done"]
+        XCTAssertTrue(done.waitForExistence(timeout: 5))
+        _ = screenshot("Connection settings")
+        done.tap()
+
+        let password = app.secureTextFields["connection.password"]
+        password.tap()
+        password.typeText("preview")
+        XCTAssertTrue(connect.isEnabled)
+        _ = screenshot("Connection form")
+        app.buttons["Clear address"].tap()
+        XCTAssertFalse(connect.isEnabled)
+    }
+
+    @MainActor
     func testRemoteKeyboardAndFitToWindow() throws {
         continueAfterFailure = false
         XCUIDevice.shared.orientation = .landscapeLeft

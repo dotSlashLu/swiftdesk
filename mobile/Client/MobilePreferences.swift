@@ -393,17 +393,6 @@ final class MobilePreferences: ObservableObject {
     }
 }
 
-enum MobileTheme {
-    static let accent = Color(red: 0.44, green: 0.56, blue: 1.0)
-    static let accentStrong = Color(red: 0.30, green: 0.44, blue: 0.96)
-    static let bgTop = Color(red: 0.05, green: 0.07, blue: 0.13)
-    static let bgBottom = Color(red: 0.03, green: 0.04, blue: 0.07)
-    static let cardFill = Color.white.opacity(0.055)
-    static let cardElevated = Color.white.opacity(0.08)
-    static let cardBorder = Color.white.opacity(0.11)
-    static let fieldFill = Color.black.opacity(0.28)
-}
-
 struct MobileAdaptiveResolutionPicker: View {
     @Binding var selection: MobileAdaptiveResolution
 
@@ -418,19 +407,19 @@ struct MobileAdaptiveResolutionPicker: View {
                         let shape = RoundedRectangle(cornerRadius: 10, style: .continuous)
                         VStack(spacing: 2) {
                             Capsule()
-                                .fill(Color.white.opacity(0.22))
+                                .fill(Color.secondary.opacity(0.35))
                                 .frame(width: 14, height: 2)
                                 .padding(.top, 6)
                             Text("Aa")
                                 .font(.system(size: option.previewFontSize, weight: .semibold, design: .rounded))
-                                .foregroundStyle(selected ? .white : .white.opacity(0.75))
+                                .foregroundStyle(selected ? MobileTheme.accent : .secondary)
                                 .frame(maxHeight: .infinity)
                         }
                         .frame(maxWidth: .infinity)
                         .frame(height: 50)
-                        .background(selected ? MobileTheme.accentStrong.opacity(0.32) : Color.white.opacity(0.06), in: shape)
+                        .background(selected ? MobileTheme.selection : MobileTheme.fieldFill, in: shape)
                         .overlay {
-                            shape.strokeBorder(selected ? MobileTheme.accent : Color.white.opacity(0.12), lineWidth: selected ? 1.8 : 1)
+                            shape.strokeBorder(selected ? MobileTheme.accent : MobileTheme.cardBorder, lineWidth: selected ? 1.8 : 1)
                         }
                     }
                     .buttonStyle(.plain)

@@ -35,6 +35,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     private let selectionHaptic = UISelectionFeedbackGenerator()
     private let floatingPill = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
     private let expandedStack = UIStackView()
+    private let toolbarDetails = UIStackView()
     private let compactStack = UIStackView()
     private let compactDot = UIView()
     private let compactLabel = UILabel()
@@ -47,6 +48,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     private var autoCollapseTask: Task<Void, Never>?
     private var autoFitTriggered = false
     private let displayBanner = UIVisualEffectView(effect: UIBlurEffect(style: .systemChromeMaterialDark))
+    private var bannerTop: NSLayoutConstraint?
     private let bannerSpinner = UIActivityIndicatorView(style: .medium)
     private let bannerIcon = UIImageView(image: UIImage(systemName: "exclamationmark.triangle.fill"))
     private let bannerMessage = UILabel()
@@ -111,7 +113,6 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        overrideUserInterfaceStyle = .dark
         view.backgroundColor = .black
         canvas.backgroundColor = .black
         canvas.clipsToBounds = true
@@ -161,6 +162,21 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         copiedNoticeTask?.cancel()
         autoCollapseTask?.cancel()
         textInput.resignFirstResponder()
+    }
+
+    override func viewWillLayoutSubviews() {
+        super.viewWillLayoutSubviews()
+        let safe = view.safeAreaInsets
+        let width = view.bounds.width - safe.left - safe.right
+        // Keep all seven actions reachable before allocating room to the host name.
+        let compact = width < 420
+        if toolbarDetails.isHidden != compact { toolbarDetails.isHidden = compact }
+        if #available(iOS 26, *), traitCollection.userInterfaceIdiom == .pad {
+            // In a narrow window the disconnect button can sit under the window controls.
+            let top = width < 560 ? max(8, 52 - safe.top) : 8
+            pillTop?.constant = top
+            bannerTop?.constant = top + 52
+        }
     }
 
     override func viewDidLayoutSubviews() {
@@ -227,16 +243,18 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
             divider.heightAnchor.constraint(equalToConstant: 18),
         ])
 
+        toolbarDetails.alignment = .center
+        toolbarDetails.spacing = 10
+        toolbarDetails.addArrangedSubview(titleStack)
+        toolbarDetails.addArrangedSubview(divider)
         expandedStack.axis = .horizontal
         expandedStack.alignment = .center
         expandedStack.spacing = 4
         expandedStack.translatesAutoresizingMaskIntoConstraints = false
-        for subview in [close, titleStack, divider, screensButton, audioButton, inputModeButton, controlsButton, keyboardButton, collapseButton] {
+        for subview in [close, toolbarDetails, screensButton, audioButton, inputModeButton, controlsButton, keyboardButton, collapseButton] {
             expandedStack.addArrangedSubview(subview)
         }
-        expandedStack.setCustomSpacing(8, after: close)
-        expandedStack.setCustomSpacing(10, after: titleStack)
-        expandedStack.setCustomSpacing(6, after: divider)
+        expandedStack.setCustomSpacing(6, after: toolbarDetails)
         updateInputModeUI()
         updateAudioButtonUI()
 
@@ -271,6 +289,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
 
         let safe = view.safeAreaLayoutGuide
         let centerX = floatingPill.centerXAnchor.constraint(equalTo: view.centerXAnchor)
+        centerX.priority = .defaultHigh
         let top = floatingPill.topAnchor.constraint(equalTo: safe.topAnchor, constant: 8)
         let bottom = floatingPill.bottomAnchor.constraint(equalTo: safe.bottomAnchor, constant: -8)
         bottom.isActive = false
@@ -408,8 +427,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
             self?.scheduleAutoCollapse()
         }
         let host = UIHostingController(rootView: view)
-        host.overrideUserInterfaceStyle = .dark
-        host.view.backgroundColor = SessionControlsView.surfaceUIColor
+        host.view.backgroundColor = MobileTheme.backgroundColor
         if UIDevice.current.userInterfaceIdiom == .pad {
             host.modalPresentationStyle = .popover
             host.preferredContentSize = CGSize(width: 390, height: 560)
@@ -417,7 +435,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
                 popover.sourceView = controlsButton
                 popover.sourceRect = controlsButton.bounds
                 popover.permittedArrowDirections = [.up, .down]
-                popover.backgroundColor = SessionControlsView.surfaceUIColor
+                popover.backgroundColor = MobileTheme.backgroundColor
             }
         } else {
             host.modalPresentationStyle = .pageSheet
@@ -485,12 +503,14 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         row.translatesAutoresizingMaskIntoConstraints = false
         displayBanner.contentView.addSubview(row)
         canvas.addSubview(displayBanner)
+        let top = displayBanner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60)
+        bannerTop = top
         NSLayoutConstraint.activate([
             row.leadingAnchor.constraint(equalTo: displayBanner.contentView.leadingAnchor, constant: 14),
             row.trailingAnchor.constraint(equalTo: displayBanner.contentView.trailingAnchor, constant: -10),
             row.topAnchor.constraint(equalTo: displayBanner.contentView.topAnchor, constant: 8),
             row.bottomAnchor.constraint(equalTo: displayBanner.contentView.bottomAnchor, constant: -8),
-            displayBanner.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 60),
+            top,
             displayBanner.centerXAnchor.constraint(equalTo: canvas.centerXAnchor),
             displayBanner.leadingAnchor.constraint(greaterThanOrEqualTo: canvas.leadingAnchor, constant: 16),
             displayBanner.trailingAnchor.constraint(lessThanOrEqualTo: canvas.trailingAnchor, constant: -16),

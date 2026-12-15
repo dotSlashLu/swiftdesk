@@ -2,8 +2,6 @@ import SwiftUI
 import UIKit
 
 struct SessionControlsView: View {
-    static let surfaceUIColor = UIColor(red: 0.08, green: 0.10, blue: 0.14, alpha: 1)
-
     @ObservedObject var session: MobileSession
     @ObservedObject var prefs: MobilePreferences
     let onFit: () -> Void
@@ -33,10 +31,9 @@ struct SessionControlsView: View {
                 }
                 .padding(18)
             }
-            .background(Color(Self.surfaceUIColor).ignoresSafeArea())
+            .background(MobileTheme.background.ignoresSafeArea())
             .navigationTitle("Session Controls")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbarColorScheme(.dark, for: .navigationBar)
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Done") { dismiss() }
@@ -44,8 +41,6 @@ struct SessionControlsView: View {
                 }
             }
         }
-        .preferredColorScheme(.dark)
-        .environment(\.colorScheme, .dark)
         .tint(MobileTheme.accent)
     }
 
@@ -58,7 +53,7 @@ struct SessionControlsView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.name.isEmpty ? "Remote Mac" : session.name)
                         .font(.headline)
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                         .lineLimit(1)
                     HStack(spacing: 6) {
                         Text(session.transport)
@@ -88,17 +83,16 @@ struct SessionControlsView: View {
             }
         }
         .padding(14)
-        .background(Color.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+        .deskCard()
     }
 
     private func telemetryChip(icon: String, text: String) -> some View {
         Label(text, systemImage: icon)
             .font(.caption.weight(.medium).monospacedDigit())
-            .foregroundStyle(.white.opacity(0.88))
+            .foregroundStyle(.secondary)
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
-            .background(Color.black.opacity(0.28), in: Capsule())
+            .background(MobileTheme.fieldFill, in: Capsule())
     }
 
     private var inputModeSection: some View {
@@ -121,10 +115,10 @@ struct SessionControlsView: View {
                                 Text(mode.title)
                                     .font(.subheadline.weight(.semibold))
                             }
-                            .foregroundStyle(selected ? .white : .white.opacity(0.8))
+                            .foregroundStyle(selected ? .white : .primary)
                             .frame(maxWidth: .infinity)
                             .frame(height: 38)
-                            .background(selected ? MobileTheme.accentStrong : Color.white.opacity(0.06),
+                            .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
                                         in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                         }
                         .buttonStyle(.plain)
@@ -157,8 +151,7 @@ struct SessionControlsView: View {
                 }
             }
             .padding(14)
-            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .deskCard()
         }
     }
 
@@ -181,12 +174,12 @@ struct SessionControlsView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
                                 .font(.body.weight(.semibold))
-                                .foregroundStyle(layout.isFitted ? MobileTheme.accent : .white)
+                                .foregroundStyle(layout.isFitted ? MobileTheme.accent : .primary)
                                 .frame(width: 24)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("Fit to Window")
                                     .font(.subheadline.weight(.semibold))
-                                    .foregroundStyle(.white)
+                                    .foregroundStyle(.primary)
                                 Text(session.fitAvailable ? "Match Mac display to iPad screen" : "Update SwiftDesk on the Mac")
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
@@ -198,11 +191,11 @@ struct SessionControlsView: View {
                             }
                         }
                         .padding(12)
-                        .background(layout.isFitted ? MobileTheme.accentStrong.opacity(0.22) : Color.white.opacity(0.05),
+                        .background(layout.isFitted ? MobileTheme.selection : MobileTheme.fieldFill,
                                     in: RoundedRectangle(cornerRadius: 12, style: .continuous))
                         .overlay {
                             RoundedRectangle(cornerRadius: 12, style: .continuous)
-                                .strokeBorder(layout.isFitted ? MobileTheme.accent.opacity(0.6) : Color.white.opacity(0.08))
+                                .strokeBorder(layout.isFitted ? MobileTheme.accent.opacity(0.6) : MobileTheme.cardBorder)
                         }
                     }
                     .buttonStyle(.plain)
@@ -242,7 +235,7 @@ struct SessionControlsView: View {
                                                 .foregroundStyle(selected ? .white : .secondary)
                                                 .frame(maxWidth: .infinity)
                                                 .frame(height: 32)
-                                                .background(selected ? MobileTheme.accentStrong : Color.white.opacity(0.06),
+                                                .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
                                                             in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                                         }
                                         .buttonStyle(.plain)
@@ -285,8 +278,7 @@ struct SessionControlsView: View {
                 }
             }
             .padding(14)
-            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .deskCard()
         }
     }
 
@@ -299,7 +291,7 @@ struct SessionControlsView: View {
                 VStack(alignment: .leading, spacing: 1) {
                     Text(title)
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                     Text(subtitle)
                         .font(.caption.monospacedDigit())
                         .foregroundStyle(.secondary)
@@ -311,7 +303,7 @@ struct SessionControlsView: View {
                 }
             }
             .padding(11)
-            .background(selected ? MobileTheme.accentStrong.opacity(0.18) : Color.white.opacity(0.04),
+            .background(selected ? MobileTheme.selection : MobileTheme.fieldFill,
                         in: RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
         .buttonStyle(.plain)
@@ -332,7 +324,7 @@ struct SessionControlsView: View {
                     HStack {
                         Text("Target Frame Rate")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                         Spacer()
                         Text(prefs.targetFPS == 0 ? prefs.autoFPSLabel : "\(prefs.targetFPS) fps")
                             .font(.caption.monospacedDigit())
@@ -349,7 +341,7 @@ struct SessionControlsView: View {
                                     .foregroundStyle(selected ? .white : .secondary)
                                     .frame(maxWidth: .infinity)
                                     .frame(height: 34)
-                                    .background(selected ? MobileTheme.accentStrong : Color.white.opacity(0.06),
+                                    .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
                                                 in: RoundedRectangle(cornerRadius: 9, style: .continuous))
                             }
                             .buttonStyle(.plain)
@@ -357,12 +349,12 @@ struct SessionControlsView: View {
                     }
                 }
 
-                Divider().overlay(Color.white.opacity(0.08))
+                Divider()
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("Image Quality")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                     HStack(spacing: 6) {
                         ForEach(MobileImageQuality.allCases) { option in
                             let selected = prefs.imageQuality == option
@@ -372,7 +364,7 @@ struct SessionControlsView: View {
                                 VStack(spacing: 2) {
                                     Text(option.title)
                                         .font(.caption.weight(.semibold))
-                                        .foregroundStyle(selected ? .white : .white.opacity(0.85))
+                                        .foregroundStyle(selected ? .white : .primary)
                                     Text(option.subtitle)
                                         .font(.system(size: 10))
                                         .foregroundStyle(selected ? .white.opacity(0.85) : .secondary)
@@ -381,14 +373,14 @@ struct SessionControlsView: View {
                                 .frame(maxWidth: .infinity)
                                 .padding(.vertical, 9)
                                 .padding(.horizontal, 4)
-                                .background(selected ? MobileTheme.accentStrong : Color.white.opacity(0.06),
+                                .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
                                             in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                             }
                             .buttonStyle(.plain)
                         }
                     }
                 }
-                Divider().overlay(Color.white.opacity(0.08))
+                Divider()
 
                 VStack(alignment: .leading, spacing: 6) {
                     Toggle(isOn: Binding(
@@ -397,7 +389,7 @@ struct SessionControlsView: View {
                     )) {
                         Label("Remote Audio", systemImage: session.audioAllowed && session.audioEnabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
                             .font(.subheadline.weight(.medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                     }
                     .disabled(!session.audioAllowed)
 
@@ -413,8 +405,7 @@ struct SessionControlsView: View {
                 }
             }
             .padding(14)
-            .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).strokeBorder(Color.white.opacity(0.10)))
+            .deskCard()
         }
     }
 
@@ -432,11 +423,11 @@ struct SessionControlsView: View {
                     Label(copiedLog ? "Debug Log Copied" : "Copy Display & Session Debug Log",
                           systemImage: copiedLog ? "checkmark.circle.fill" : "doc.on.doc")
                         .font(.subheadline.weight(.medium))
-                        .foregroundStyle(copiedLog ? .green : .white)
+                        .foregroundStyle(copiedLog ? .green : .primary)
                     Spacer()
                 }
                 .padding(13)
-                .background(Color.white.opacity(0.055), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                .background(MobileTheme.cardFill, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
             }
             .buttonStyle(.plain)
 
