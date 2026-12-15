@@ -200,7 +200,7 @@ struct HomeView: View {
             HStack(spacing: 7) {
                 Circle().fill(core.connected ? Color.green : Color.orange).frame(width: 6, height: 6)
                     .accessibilityHidden(true)
-                Text(l10n(core.restartingCore ? "Restarting service…" : core.connected ? "Service connected" : "Service offline"))
+                Text(l10n(core.connected ? "Service connected" : "Service offline"))
                     .font(DeskStyle.detail).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button { openSettings() } label: { Image(systemName: "gearshape").font(.system(size: 13)) }
@@ -307,7 +307,7 @@ struct HomeView: View {
                     .font(DeskStyle.detail).foregroundStyle(core.passwordRequested ? Color.secondary : Color.orange)
                 } else if !core.connected {
                     HStack {
-                        Text(l10n(core.restartingCore ? "Restarting the host service…" : "Starting SwiftDesk…"))
+                        Text(l10n("Starting SwiftDesk…"))
                             .font(DeskStyle.detail).foregroundStyle(.secondary)
                         Spacer()
                         Button(l10n("Reconnect")) { core.connect() }

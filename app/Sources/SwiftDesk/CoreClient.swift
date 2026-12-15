@@ -223,7 +223,6 @@ final class CoreClient: ObservableObject {
     @Published private(set) var connectionState: String = "idle"
     @Published private(set) var sessionQuality = SessionQuality()
     @Published private(set) var lastError: LocalizedMessage?
-    @Published private(set) var restartingCore = false
     @Published private(set) var connectingToCore = false
     @Published private(set) var hostServiceError: LocalizedMessage?
     @Published private(set) var savingHostPreference = false
@@ -409,7 +408,6 @@ final class CoreClient: ObservableObject {
         Task { @MainActor in
             defer { self.connectingToCore = false }
             self.connected = true
-            self.restartingCore = false
             self.publishStatus(hostRunning: false)
             if incomingEnabled && directEnabled {
                 await self.startHostServer()
@@ -430,23 +428,6 @@ final class CoreClient: ObservableObject {
         hostServer = nil
         Task { await host?.stop() }
         connected = false
-    }
-
-    func restartCore() {
-        guard connected, !restartingCore, !isPreview else { return }
-        restartingCore = true
-        hostServiceError = nil
-        closeSession()
-        Task { @MainActor in
-            await stopHostServer()
-            let incomingEnabled = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
-            let directEnabled = defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true
-            if incomingEnabled && directEnabled {
-                await startHostServer()
-            }
-            restartingCore = false
-            log("native host service restarted")
-        }
     }
 
     func refreshStatus() {
@@ -497,6 +478,7 @@ final class CoreClient: ObservableObject {
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
 
         let permissions = currentHostPreferences().permissions
+        let injectInput: @Sendable (RemoteInputEvent) -> Void = { injector.inject($0) }
         let allowFiles = permissions[IncomingPermission.clipboard.rawValue] == true &&
             permissions[IncomingPermission.fileTransfer.rawValue] == true
         let files = FileTransferHandlers(
@@ -544,9 +526,7 @@ final class CoreClient: ObservableObject {
                     }
                 },
                 frameSource: capture,
-                onInputEvent: { event in
-                    if permissions[IncomingPermission.keyboard.rawValue] == true { injector.inject(event) }
-                },
+                onInputEvent: permissions[IncomingPermission.keyboard.rawValue] == true ? injectInput : nil,
                 onClipboard: { payload in
                     if permissions[IncomingPermission.clipboard.rawValue] == true { clipboard.applyRemotePayload(payload) }
                 }
@@ -628,7 +608,6 @@ final class CoreClient: ObservableObject {
 
     func setPermanentPassword(_ password: String, completion: ((Bool) -> Void)? = nil) {
         defaults.set(password, forKey: Keys.permanentPassword)
-        lastError = nil
         publishStatus(hostRunning: hostServer != nil)
         Task { @MainActor in
             if hostServer != nil {
@@ -648,23 +627,31 @@ final class CoreClient: ObservableObject {
         requesting permission: HostPermission? = nil,
         completion: @escaping (Result<HostPermissionSnapshot, Error>) -> Void
     ) {
+        func snapshot() -> HostPermissionSnapshot {
+            HostPermissionSnapshot(
+                screenRecording: ScreenCaptureEngine.hasScreenRecordingPermission(),
+                accessibility: InputInjector.hasAccessibilityPermission(),
+                inputControl: InputInjector.hasPostEventPermission()
+            )
+        }
         if let permission {
             switch permission {
             case .screenRecording:
                 _ = ScreenCaptureEngine.requestScreenRecordingPermission()
             case .accessibility:
-                let opts = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                _ = AXIsProcessTrustedWithOptions(opts)
-                _ = CGRequestPostEventAccess()
+                switch snapshot().nextInputRequest {
+                case .postEvents:
+                    _ = CGRequestPostEventAccess()
+                case .appControl:
+                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
+                    _ = AXIsProcessTrustedWithOptions(options)
+                case nil:
+                    break
+                }
             }
         }
 
-        let snapshot = HostPermissionSnapshot(
-            screenRecording: ScreenCaptureEngine.hasScreenRecordingPermission(),
-            accessibility: InputInjector.hasAccessibilityPermission(),
-            inputControl: InputInjector.hasPostEventPermission()
-        )
-        completion(.success(snapshot))
+        completion(.success(snapshot()))
     }
 
     func setHostPreference(_ name: String, value: Any) {
@@ -999,6 +986,7 @@ final class CoreClient: ObservableObject {
                 }
 
                 self.activeClient = client
+                self.remoteInputAllowed = info.negotiated.inputAllowed ?? true
                 self.remoteFileTransferAllowed = info.negotiated.fileTransferAccepted == true
                 self.peerHostname = info.hostName
                 self.peerSupportsAdaptiveDisplay = true
@@ -1273,7 +1261,8 @@ final class CoreClient: ObservableObject {
     }
 
     private func pasteFiles(_ client: SwiftDeskClient) {
-        guard remoteInputAllowed, clipboardFileSyncEnabled, clipboardMode.allowsOutgoing else { return }
+        guard remoteInputAllowed, remoteDisplayState?.screenLocked != true,
+              clipboardFileSyncEnabled, clipboardMode.allowsOutgoing else { return }
         client.enqueueInput(.keyDown(keyCode: 9, modifiers: .command, characters: nil))
         client.enqueueInput(.keyUp(keyCode: 9, modifiers: .command))
     }
@@ -1298,7 +1287,7 @@ final class CoreClient: ObservableObject {
     func sendInput(_ event: [String: Any]) -> Bool {
         guard connected, sessionID != nil, remoteInputAllowed, let client = activeClient else { return false }
         guard let translated = translateInputEvent(event) else { return false }
-        client.enqueueInput(translated)
+        client.enqueueInput(translated, lockScreenOnly: remoteDisplayState?.screenLocked == true)
         return true
     }
 
@@ -1318,7 +1307,7 @@ final class CoreClient: ObservableObject {
         remoteDisplayState = RemoteDisplayState(
             current: Int(active?.id ?? 0),
             virtualDisplayID: list.first { $0.isVirtual }?.name ?? "",
-            screenLocked: false,
+            screenLocked: active?.showsLockScreen == true,
             physicalDisplaysDisabled: list.contains { !$0.isVirtual && $0.isDisabled == true },
             deferred: false
         )

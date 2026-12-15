@@ -12,7 +12,7 @@ struct HostSetupView: View {
     @EnvironmentObject private var core: CoreClient
     @EnvironmentObject private var access: HostAccess
     @Environment(\.l10n) private var l10n
-    @State private var confirmsRestart = false
+    @State private var confirmsReopen = false
 
     private var primaryPermissions: [HostPermission] {
         HostPermission.allCases
@@ -71,13 +71,7 @@ struct HostSetupView: View {
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             }
-            if core.restartingCore {
-                HStack(spacing: 9) {
-                    ProgressView().controlSize(.small)
-                    Text(l10n("Restarting the host service… Your setup will resume here."))
-                        .font(DeskStyle.detail).foregroundStyle(.secondary)
-                }
-            } else if !core.connected {
+            if !core.connected {
                 HStack {
                     Label(l10n("Connect the host service to check permissions."), systemImage: "bolt.slash")
                         .font(DeskStyle.detail).foregroundStyle(.secondary)
@@ -93,22 +87,18 @@ struct HostSetupView: View {
                 .font(DeskStyle.detail).foregroundStyle(.secondary)
             }
         }
-        .confirmationDialog(l10n("Restart the host service?"), isPresented: $confirmsRestart) {
-            Button(l10n("Restart Host Service")) { core.restartCore() }
+        .confirmationDialog(l10n("Quit and reopen SwiftDesk?"), isPresented: $confirmsReopen) {
+            Button(l10n("Quit & Reopen")) { access.reopenApp() }
             Button(l10n("Cancel"), role: .cancel) {}
         } message: {
-            Text(l10n("Remote connections to this Mac will end. Saved Macs and your setup progress will be kept, and permission checks will resume automatically."))
+            Text(l10n("Active remote connections will end. SwiftDesk will reopen and check permissions again."))
         }
         .onChange(of: core.connected, initial: true) { _, connected in
             if connected { access.refresh() } else { access.disconnected() }
         }
-        .onChange(of: core.restartingCore) { _, restarting in
-            if !restarting, core.connected { access.refresh() }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            if !core.connected, !core.restartingCore { core.connect() }
+            if !core.connected { core.connect() }
             core.refreshStatus()
-            access.refresh()
         }
         .task {
             guard !core.isPreview else { return }
@@ -184,7 +174,11 @@ struct HostSetupView: View {
                         if allowed {
                             Button(l10n("Manage in System Settings…")) { access.openSettings(for: permission) }
                         } else {
-                            primaryAction(permission)
+                            if access.offersPermissionRequest(permission) || access.requesting == permission {
+                                Button(l10n("Allow Access…")) { access.request(permission) }
+                                    .buttonStyle(.borderedProminent)
+                                    .disabled(!core.connected || access.busy)
+                            }
                             Button(l10n("Open Settings…")) { access.openSettings(for: permission) }
                                 .disabled(!core.connected || access.busy)
                         }
@@ -194,22 +188,12 @@ struct HostSetupView: View {
                         Spacer(minLength: 0)
                     }
 
-                    if access.pendingPermission == permission, !allowed {
-                        pendingGuidance(permission)
+                    if access.showsReopenGuidance(for: permission) {
+                        pendingGuidance
                     }
                 }
                 .padding(.leading, 66).padding(.trailing, 20).padding(.bottom, 20)
             }
-        }
-    }
-
-    @ViewBuilder
-    private func primaryAction(_ permission: HostPermission) -> some View {
-        switch permission {
-        case .screenRecording, .accessibility:
-            Button(l10n(access.pendingPermission == permission ? "Request Again…" : "Allow Access…")) { access.request(permission) }
-                .buttonStyle(.borderedProminent)
-                .disabled(!core.connected || access.busy || access.snapshot == nil)
         }
     }
 
@@ -223,11 +207,11 @@ struct HostSetupView: View {
             case .accessibility:
                 step(1, l10n("Open Privacy & Security → %@.", l10n(HostAccess.inputSettingsName)))
                 step(2, l10n(HostAccess.hasSplitInputSettings
-                     ? "Allow SwiftDesk to control apps and post input. Accessibility may also need to be enabled."
+                     ? "Select SwiftDesk to allow app control and input. If it’s missing, click + to add it."
                      : "Enable SwiftDesk. macOS may ask you to unlock the settings first."))
                 step(3, l10n("Return here to verify both app control and keyboard input."))
-                if access.snapshot?.accessibility == true, access.snapshot?.inputControl == false {
-                    Text(l10n("App control is allowed. Keyboard and mouse event access is still missing; Allow Access requests that permission next."))
+                if let missing = access.snapshot?.partialInputStatus {
+                    Text(l10n(missing))
                         .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             }
@@ -244,16 +228,16 @@ struct HostSetupView: View {
         }
     }
 
-    private func pendingGuidance(_ permission: HostPermission) -> some View {
+    private var pendingGuidance: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label(l10n("Access is not active yet"), systemImage: "clock")
                 .font(DeskStyle.detail.weight(.medium)).foregroundStyle(.orange)
-            Text(l10n("After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved."))
+            Text(l10n("If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(l10n("Check Again")) { access.refresh() }
-                Button(l10n("Restart Host Service…")) {
-                    confirmsRestart = true
+                Button(l10n("Quit & Reopen…")) {
+                    confirmsReopen = true
                 }
             }
             .disabled(access.busy || !core.connected)
@@ -264,7 +248,6 @@ struct HostSetupView: View {
 
     private func statusTitle(_ permission: HostPermission) -> String {
         guard core.connected else {
-            if core.restartingCore { return "Restarting" }
             return core.connectingToCore ? "Checking" : "Unavailable"
         }
         guard let snapshot = access.snapshot else { return access.checking ? "Checking" : "Unknown" }

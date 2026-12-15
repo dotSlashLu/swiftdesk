@@ -256,6 +256,52 @@ final class EndToEndSessionTests: XCTestCase {
         await host.stop()
     }
 
+    func testLoginKeyboardIsScopedBeforeTransmissionAndRestoresAfterUnlock() async throws {
+        let events = AsyncStream.makeStream(of: RemoteInputEvent.self)
+        let host = SwiftDeskHost(configuration: .init(
+            identity: DeviceIdentity(), hostName: "Locked", port: 0,
+            frameSource: TwoScreens(mainLocked: true),
+            onInputEvent: { events.continuation.yield($0) }
+        ))
+        let port = try await host.start()
+        defer { Task { await host.stop() } }
+        let client = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+        let unlocked = expectation(description: "Unlocked desktop announced")
+        client.setCallbacks(onVideoFrame: { _ in }, onDisplayList: { list in
+            if !list.contains(where: { $0.showsLockScreen == true }) { unlocked.fulfill() }
+        })
+        let info = try await client.connect(host: "127.0.0.1", port: port)
+        XCTAssertEqual(info.negotiated.inputAllowed, true)
+        let expected: [RemoteInputEvent] = [
+            .focusLoginField, .lockScreenText(text: "sample"),
+            .lockScreenFlagsChanged(modifiers: .shift),
+            .lockScreenKey(keyCode: 0, down: true, modifiers: .shift),
+            .lockScreenKey(keyCode: 0, down: false, modifiers: []),
+            .lockScreenText(text: "late"), .textInput(text: "desktop"),
+        ]
+        let received = expectation(description: "Ordered input")
+        let reader = Task {
+            var iterator = events.stream.makeAsyncIterator()
+            for event in expected {
+                let actual = await iterator.next()
+                XCTAssertEqual(actual, event)
+            }
+            received.fulfill()
+        }
+        defer { reader.cancel() }
+        try await client.sendInput(.focusLoginField)
+        try await client.sendInput(.textInput(text: "sample"))
+        client.enqueueInput(.flagsChanged(modifiers: .shift))
+        client.enqueueInput(.keyDown(keyCode: 0, modifiers: .shift, characters: "A"))
+        client.enqueueInput(.keyUp(keyCode: 0, modifiers: []))
+        try await client.selectDisplay(UInt32.max)
+        await fulfillment(of: [unlocked], timeout: 5)
+        client.enqueueInput(.textInput(text: "late"), lockScreenOnly: true)
+        client.enqueueInput(.textInput(text: "desktop"))
+        await fulfillment(of: [received], timeout: 5)
+        await client.disconnect()
+    }
+
     func testPhysicalSelectionUsesRealIDsAndMainSentinel() async throws {
         let source = TwoScreens()
         let host = SwiftDeskHost(configuration: .init(identity: DeviceIdentity(), hostName: "Two", port: 0, frameSource: source))
@@ -268,7 +314,8 @@ final class EndToEndSessionTests: XCTestCase {
             if active?.id == UInt32.max { secondary.fulfill() }
             if active?.id == 2 && active?.isPrimary == true { main.fulfill() }
         })
-        _ = try await client.connect(host: "127.0.0.1", port: port)
+        let info = try await client.connect(host: "127.0.0.1", port: port)
+        XCTAssertEqual(info.negotiated.inputAllowed, false)
         try await client.selectDisplay(UInt32.max)
         try await client.selectDisplay(0)
         await fulfillment(of: [secondary, main], timeout: 5, enforceOrder: true)
@@ -384,12 +431,16 @@ final class EndToEndSessionTests: XCTestCase {
 private final class TwoScreens: HostFrameSource, @unchecked Sendable {
     private let lock = NSLock()
     private var current: UInt32 = 2
+    private let mainLocked: Bool
+
+    init(mainLocked: Bool = false) { self.mainLocked = mainLocked }
 
     func availableDisplays() async -> [DisplayDescriptor] {
         let active = lock.withLock { current }
         return [UInt32.max, 2].map {
             DisplayDescriptor(id: $0, name: "Monitor", width: 640, height: 360, scaleFactor: 1,
-                              isVirtual: false, isPrimary: $0 == 2, isActive: $0 == active)
+                              isVirtual: false, isPrimary: $0 == 2, isActive: $0 == active,
+                              showsLockScreen: mainLocked && active == 2 && $0 == active)
         }
     }
 

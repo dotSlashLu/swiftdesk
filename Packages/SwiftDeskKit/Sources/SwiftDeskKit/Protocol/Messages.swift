@@ -49,6 +49,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
     public let isActive: Bool?
     /// True when the host temporarily disabled this physical display while Fit-to-Window is active.
     public let isDisabled: Bool?
+    /// True on the captured physical display while macOS presents its lock screen.
+    public let showsLockScreen: Bool?
 
     public init(
         id: UInt32,
@@ -59,7 +61,8 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         isVirtual: Bool,
         isPrimary: Bool,
         isActive: Bool? = nil,
-        isDisabled: Bool? = nil
+        isDisabled: Bool? = nil,
+        showsLockScreen: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -70,6 +73,7 @@ public struct DisplayDescriptor: Codable, Sendable, Equatable, Identifiable {
         self.isPrimary = isPrimary
         self.isActive = isActive
         self.isDisabled = isDisabled
+        self.showsLockScreen = showsLockScreen
     }
 }
 
@@ -82,6 +86,7 @@ public struct SessionPreferences: Codable, Sendable, Equatable {
     public var clipboardEnabled: Bool
     public var fileTransferRequested: Bool?
     public var fileTransferAccepted: Bool?
+    public var inputAllowed: Bool?
     public var adaptiveDisplay: Bool
 
     public init(
@@ -171,6 +176,27 @@ public enum RemoteInputEvent: Codable, Sendable, Equatable {
     case keyUp(keyCode: UInt16, modifiers: Modifiers)
     case flagsChanged(modifiers: Modifiers)
     case textInput(text: String)
+    /// These events are discarded if the host has already unlocked.
+    case lockScreenText(text: String)
+    case lockScreenKey(keyCode: UInt16, down: Bool, modifiers: Modifiers)
+    case lockScreenFlagsChanged(modifiers: Modifiers)
+    case focusLoginField
+
+    /// Bind the destination before queueing. An unlock must never retarget a queued keystroke.
+    func targetingLockScreen() -> Self {
+        switch self {
+        case .keyDown(let code, let modifiers, _):
+            return .lockScreenKey(keyCode: code, down: true, modifiers: modifiers)
+        case .keyUp(let code, let modifiers):
+            return .lockScreenKey(keyCode: code, down: false, modifiers: modifiers)
+        case .flagsChanged(let modifiers):
+            return .lockScreenFlagsChanged(modifiers: modifiers)
+        case .textInput(let text):
+            return .lockScreenText(text: text)
+        default:
+            return self
+        }
+    }
 }
 
 /// Clipboard payload for bidirectional synchronization.

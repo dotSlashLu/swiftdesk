@@ -2,6 +2,7 @@
 // Licensed under the Apache License, Version 2.0
 
 #if os(macOS)
+import AppKit
 import ApplicationServices
 import CoreGraphics
 import Foundation
@@ -147,43 +148,111 @@ public final class InputInjector: @unchecked Sendable {
             }
 
         case .keyDown(let keyCode, let modifiers, _):
-            if let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: true) {
-                ev.flags = mapModifiers(modifiers)
-                ev.setIntegerValueField(.eventSourceUserData, value: 100)
-                ev.post(tap: .cghidEventTap)
-            }
+            postKey(keyCode, down: true, modifiers: modifiers, source: source, destination: keyboardDestination())
 
         case .keyUp(let keyCode, let modifiers):
-            if let ev = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(keyCode), keyDown: false) {
-                ev.flags = mapModifiers(modifiers)
-                ev.setIntegerValueField(.eventSourceUserData, value: 100)
-                ev.post(tap: .cghidEventTap)
-            }
+            postKey(keyCode, down: false, modifiers: modifiers, source: source, destination: keyboardDestination())
 
-        case .flagsChanged(let modifiers):
-            if let ev = CGEvent(source: source) {
-                ev.type = .flagsChanged
-                ev.flags = mapModifiers(modifiers)
-                ev.setIntegerValueField(.eventSourceUserData, value: 100)
-                ev.post(tap: .cghidEventTap)
-            }
+        case .focusLoginField:
+            guard case .loginWindow(let pid) = keyboardDestination(lockScreenOnly: true) else { return }
+            LockScreenKeyboard.focusLoginField(pid: pid)
+
+        case .flagsChanged(let modifiers), .lockScreenFlagsChanged(let modifiers):
+            let locked = event == .lockScreenFlagsChanged(modifiers: modifiers)
+            guard let destination = keyboardDestination(lockScreenOnly: locked),
+                  let event = CGEvent(source: source) else { return }
+            event.type = .flagsChanged
+            event.flags = mapModifiers(modifiers)
+            destination.post(event)
 
         case .textInput(let text):
-            let utf16 = Array(text.utf16)
-            guard !utf16.isEmpty else { return }
-            if let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
-               let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) {
-                down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-                up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
-                down.setIntegerValueField(.eventSourceUserData, value: 100)
-                up.setIntegerValueField(.eventSourceUserData, value: 100)
-                down.post(tap: .cghidEventTap)
-                up.post(tap: .cghidEventTap)
-            }
+            guard !text.isEmpty, let destination = keyboardDestination() else { return }
+            postText(text, source: source, destination: destination)
+
+        case .lockScreenText(let text):
+            guard !text.isEmpty, let destination = keyboardDestination(lockScreenOnly: true) else { return }
+            postText(text, source: source, destination: destination)
+
+        case .lockScreenKey(let keyCode, let down, let modifiers):
+            postKey(keyCode, down: down, modifiers: modifiers, source: source,
+                    destination: keyboardDestination(lockScreenOnly: true))
         }
     }
 
     // MARK: - Helpers
+
+    enum KeyboardDestination: Equatable {
+        case desktop
+        case loginWindow(pid_t)
+
+        init?(session: [String: Any]?, lockScreenOnly: Bool = false, loginWindowPID: @autoclosure () -> pid_t?) {
+            guard let session, session[kCGSessionOnConsoleKey as String] as? Bool == true else { return nil }
+            if ScreenCaptureEngine.isScreenLocked(in: session) {
+                guard let pid = loginWindowPID(), pid > 0 else { return nil }
+                self = .loginWindow(pid)
+            } else {
+                guard !lockScreenOnly else { return nil }
+                self = .desktop
+            }
+        }
+
+        func post(_ event: CGEvent) {
+            event.setIntegerValueField(.eventSourceUserData, value: 100)
+            switch self {
+            case .desktop: event.post(tap: .cghidEventTap)
+            case .loginWindow(let pid): event.postToPid(pid)
+            }
+        }
+    }
+
+    private func keyboardDestination(lockScreenOnly: Bool = false) -> KeyboardDestination? {
+        KeyboardDestination(
+            session: CGSessionCopyCurrentDictionary() as? [String: Any],
+            lockScreenOnly: lockScreenOnly,
+            loginWindowPID: Self.loginWindowPID()
+        )
+    }
+
+    private static func loginWindowPID() -> pid_t? {
+        // Pin locked input to Apple's loginwindow even if the desktop app regains focus.
+        let applications = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.loginwindow")
+            .filter { !$0.isTerminated && $0.bundleURL?.path == "/System/Library/CoreServices/loginwindow.app" }
+        guard applications.count == 1, let application = applications.first else { return nil }
+        return application.processIdentifier
+    }
+
+    private func postKey(_ code: UInt16, down: Bool, modifiers: RemoteInputEvent.Modifiers,
+                         source: CGEventSource?, destination: KeyboardDestination?) {
+        guard let destination,
+              let event = CGEvent(keyboardEventSource: source, virtualKey: code, keyDown: down) else { return }
+        event.flags = mapModifiers(modifiers)
+        destination.post(event)
+    }
+
+    private func postText(_ text: String, source: CGEventSource?, destination: KeyboardDestination) {
+        switch destination {
+        case .desktop:
+            let utf16 = Array(text.utf16)
+            guard let down = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: true),
+                  let up = CGEvent(keyboardEventSource: source, virtualKey: 0, keyDown: false) else { return }
+            down.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            up.keyboardSetUnicodeString(stringLength: utf16.count, unicodeString: utf16)
+            destination.post(down)
+            destination.post(up)
+        case .loginWindow:
+            // The lock screen can translate the virtual key code instead of using an event's Unicode payload.
+            guard let strokes = LockScreenKeyboard.strokes(for: text),
+                  keyboardDestination(lockScreenOnly: true) == destination else { return }
+            for stroke in strokes {
+                guard let down = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: true),
+                      let up = CGEvent(keyboardEventSource: source, virtualKey: stroke.keyCode, keyDown: false) else { return }
+                down.flags = stroke.flags
+                up.flags = stroke.flags
+                destination.post(down)
+                destination.post(up)
+            }
+        }
+    }
 
     private func ensureEventSource() -> CGEventSource? {
         lock.withLock {

@@ -23,7 +23,6 @@
 "Add Your First Mac" = "加入第一部 Mac";
 "Adds keyboard input at the macOS lock and login screens." = "允許在 macOS 鎖定畫面和登入畫面使用鍵盤。";
 "Discover Macs and advertise this Mac" = "探索附近的 Mac 並廣播此 Mac";
-"After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "在「系統設定」中啟用 SwiftDesk 後，請再次檢查。如果權限仍未生效，請重新啟動主機服務。設定進度會儲存。";
 "All" = "全部";
 "Allow Access…" = "允許取用…";
 "Allow connections by IP address over your local network or VPN." = "允許在區域網路或 VPN 內透過 IP 位址直連這部 Mac。";
@@ -34,13 +33,11 @@
 "Allow Keyboard Input…" = "允許鍵盤輸入…";
 "Allow Remote System Shortcuts…" = "允許遠端系統快速鍵…";
 "Allow Screen Recording above so remote devices can see your screen." = "請先在上方允許「螢幕錄製」，讓遠端裝置能看到你的螢幕。";
-"Allow SwiftDesk to control apps and post input. Accessibility may also need to be enabled." = "允許 SwiftDesk 控制 App 並傳送輸入事件。你可能還需要啟用輔助使用權限。";
 "Allow WebSocket" = "允許 WebSocket";
 "Allowed" = "已允許";
 "Always use a relay for device IDs" = "使用裝置 ID 連線時一律透過中繼";
 "API" = "API";
 "App" = "App";
-"App control is allowed. Keyboard and mouse event access is still missing; Allow Access requests that permission next." = "已允許控制 App。尚未授予鍵盤和滑鼠事件權限，請選擇「允許取用」來要求權限。";
 "App language, display, audio and host service settings." = "App 語言、顯示、音訊和主機服務設定。";
 "App language, remote display and host service settings." = "App 語言、遠端顯示和主機服務設定。";
 "Applied" = "已套用";
@@ -290,24 +287,15 @@
 "Remember this Mac" = "記住這部 Mac";
 "Remembered for saved Macs." = "會為已儲存的 Mac 記住此設定。";
 "Remote audio" = "遠端音訊";
-"Remote connections to this Mac will end. Saved Macs and your setup progress will be kept, and permission checks will resume automatically." = "這部 Mac 上的遠端連線將中斷。已儲存的 Mac 和設定進度會保留，權限檢查會自動繼續。";
 "Remote desktop is offline" = "遠端裝置離線";
 "Remote display" = "遠端顯示器";
 "Remove %@" = "移除 %@";
 "Remove from Favorites" = "從喜好項目移除";
 "Remove saved Mac?" = "要移除已儲存的 Mac 嗎？";
 "Remove…" = "移除…";
-"Request Again…" = "再次要求…";
 "request failed" = "要求失敗";
 "Reset by the peer" = "遠端裝置重設了連線";
 "Resolution" = "解析度";
-"Restart Host Service" = "重新啟動主機服務";
-"Restart Host Service…" = "重新啟動主機服務…";
-"Restart the host service?" = "要重新啟動主機服務嗎？";
-"Restarting" = "正在重新啟動";
-"Restarting service…" = "正在重新啟動服務…";
-"Restarting the host service…" = "正在重新啟動主機服務…";
-"Restarting the host service… Your setup will resume here." = "正在重新啟動主機服務…完成後可在此繼續設定。";
 "Retina HiDPI" = "Retina 高清算繪";
 "Retry" = "再試一次";
 "Return here to verify both app control and keyboard input." = "返回此處檢查 App 控制及鍵盤輸入權限。";
@@ -377,7 +365,6 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "連線時勾選「記住此 Mac」，即可將連線密碼存入本機鑰匙圈。";
 "The host screen is locked. Unlock it to control apps and move windows." = "主機螢幕已鎖定。解鎖後即可控制 App 和移動視窗。";
 "The host service did not respond. Try again." = "主機服務沒有回應，請再試一次。";
-"The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "主機服務未能重新啟動。請結束並重新開啟 SwiftDesk，再檢查權限。";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "主機服務未啟動。請確認 SwiftDesk.app 包含連線服務，再重新連線。";
 "The password was rejected. Enter the current password from the host." = "密碼不正確。請輸入主機目前顯示的密碼。";
 "This removes the saved Mac and its connection password from your keychain." = "將移除這部已儲存的 Mac，並從本機鑰匙圈中刪除其連線密碼。";
@@ -450,3 +437,12 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "目前 ⌃空白鍵、⌘空白鍵 等系統快速鍵仍作用於本機。允許權限後即可轉發至遠端 Mac。";
 "Build" = "建置版本";
+"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "目前的遠端連線將中斷。SwiftDesk 會重新開啟並再次檢查權限。";
+"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "如果已在系統設定中啟用 SwiftDesk，但重新檢查後仍顯示「需要權限」，請結束並重新開啟 SwiftDesk，讓權限生效。";
+"Quit & Reopen" = "結束並重新開啟";
+"Quit & Reopen…" = "結束並重新開啟…";
+"Quit and reopen SwiftDesk?" = "結束並重新開啟 SwiftDesk？";
+"Quit and reopen SwiftDesk, then check permissions again." = "請結束並重新開啟 SwiftDesk，然後再次檢查權限。";
+"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "選擇 SwiftDesk 以允許控制 App 和傳送輸入事件。如果列表中沒有 SwiftDesk，請點擊 + 加入。";
+"Keyboard and mouse access is missing." = "尚未允許鍵盤和滑鼠輸入。";
+"App control access is missing." = "尚未允許控制 App。";

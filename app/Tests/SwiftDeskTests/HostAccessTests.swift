@@ -29,6 +29,52 @@ final class HostAccessTests: XCTestCase {
         XCTAssertFalse(status.readyForControl)
     }
 
+    @MainActor
+    func testAppControlWithoutPostEventAccessShowsReopenGuidance() async {
+        let access = HostAccess(core: CoreClient(), defaults: nil)
+
+        access.applySnapshot(snapshot(screen: true, accessibility: false, input: false))
+        XCTAssertTrue(access.offersPermissionRequest(.accessibility))
+        XCTAssertFalse(access.showsReopenGuidance(for: .accessibility))
+
+        access.applySnapshot(snapshot(screen: true, accessibility: true, input: false))
+        XCTAssertTrue(access.showsReopenGuidance(for: .accessibility))
+        XCTAssertFalse(access.showsReopenGuidance(for: .screenRecording))
+
+        access.applySnapshot(snapshot(screen: true, accessibility: true, input: true))
+        XCTAssertFalse(access.offersPermissionRequest(.accessibility))
+        XCTAssertFalse(access.showsReopenGuidance(for: .accessibility))
+    }
+
+    @MainActor
+    func testPendingPermissionOffersSettingsInsteadOfRepeatingPrompt() async throws {
+        let suite = "SwiftDeskTests.HostAccess.\(UUID())"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defaults.register(defaults: ["hostSetup.pending": HostPermission.accessibility.rawValue])
+        let access = HostAccess(core: CoreClient(), defaults: defaults)
+
+        access.applySnapshot(snapshot(screen: false, accessibility: false, input: false))
+        XCTAssertFalse(access.offersPermissionRequest(.accessibility))
+        XCTAssertTrue(access.showsReopenGuidance(for: .accessibility))
+        XCTAssertTrue(access.offersPermissionRequest(.screenRecording))
+
+        access.applySnapshot(snapshot(screen: true, accessibility: false, input: true))
+        XCTAssertEqual(access.snapshot?.nextInputRequest, .appControl)
+        XCTAssertEqual(access.snapshot?.partialInputStatus, "App control access is missing.")
+        XCTAssertTrue(access.offersPermissionRequest(.accessibility))
+        XCTAssertFalse(access.snapshot?.readyForControl == true)
+
+        access.applySnapshot(snapshot(screen: true, accessibility: true, input: false))
+        XCTAssertEqual(access.snapshot?.nextInputRequest, .postEvents)
+        XCTAssertEqual(access.snapshot?.partialInputStatus, "Keyboard and mouse access is missing.")
+        XCTAssertTrue(access.offersPermissionRequest(.accessibility))
+
+        access.applySnapshot(snapshot(screen: true, accessibility: true, input: true))
+        XCTAssertNil(access.snapshot?.nextInputRequest)
+        XCTAssertNil(access.snapshot?.partialInputStatus)
+        XCTAssertNil(access.pendingPermission)
+    }
+
     func testIncompletePermissionReplyCannotDecodeAsAllowed() {
         let incomplete = Data(#"{"screen_recording":true,"accessibility":true}"#.utf8)
         XCTAssertThrowsError(try JSONDecoder().decode(HostPermissionSnapshot.self, from: incomplete))

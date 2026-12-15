@@ -1,9 +1,78 @@
 import SwiftUI
+import SwiftDeskKit
 import XCTest
 @testable import SwiftDesk
 
 @MainActor
 final class MobileWindowLayoutTests: XCTestCase {
+    func testLockScreenOpensSecureKeyboardOncePerLockAndClosesOnUnlock() async throws {
+        let session = MobileSession()
+        let prefs = MobilePreferences()
+        let controller = RemoteDesktopController(session: session, prefs: prefs)
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
+        let previousWindow = scene.keyWindow
+        let window = UIWindow(windowScene: scene)
+        window.rootViewController = controller
+        window.makeKeyAndVisible()
+        defer {
+            window.isHidden = true
+            previousWindow?.makeKey()
+        }
+        let textInput = try XCTUnwrap(descendants(of: controller.view, type: RemoteTextView.self).first)
+        let canvas = try XCTUnwrap(descendants(of: controller.view, type: UIView.self).first {
+            $0.accessibilityIdentifier == "session.desktop"
+        })
+        let size = CGSize(width: 32, height: 24)
+        let image = try XCTUnwrap(UIGraphicsImageRenderer(size: size).image { context in
+            context.fill(CGRect(origin: .zero, size: size))
+        }.cgImage)
+
+        func setDisplay(locked: Bool, inputAllowed: Bool = true) {
+            session.simulateDisplayListForTesting([
+                DisplayDescriptor(id: 2, name: "Main", width: 1920, height: 1080, scaleFactor: 1,
+                                  isVirtual: false, isPrimary: true, isActive: true, showsLockScreen: locked),
+            ], inputAllowed: inputAllowed)
+        }
+
+        setDisplay(locked: true, inputAllowed: false)
+        session.simulateFrameForTesting(image)
+        XCTAssertFalse(textInput.isFirstResponder)
+
+        setDisplay(locked: true)
+        XCTAssertFalse(textInput.isFirstResponder, "Wait for a frame on the lock screen's display")
+        let keyboardShown = expectation(forNotification: UIResponder.keyboardDidShowNotification, object: nil)
+        session.simulateFrameForTesting(image)
+        XCTAssertTrue(textInput.isFirstResponder)
+        XCTAssertTrue(textInput.isSecureTextEntry)
+        await fulfillment(of: [keyboardShown], timeout: 3)
+        controller.view.layoutIfNeeded()
+        let keyboard = controller.view.convert(controller.view.keyboardLayoutGuide.layoutFrame, to: canvas)
+        let desktopLayer = try XCTUnwrap(canvas.layer.sublayers?.first { $0.contents != nil })
+        XCTAssertGreaterThan(keyboard.height, controller.view.safeAreaInsets.bottom)
+        XCTAssertLessThanOrEqual(desktopLayer.frame.maxY, keyboard.minY + 1)
+
+        let keyboardHidden = expectation(forNotification: UIResponder.keyboardDidHideNotification, object: nil)
+        textInput.resignFirstResponder()
+        await fulfillment(of: [keyboardHidden], timeout: 3)
+        session.simulateFrameForTesting(image)
+        XCTAssertFalse(textInput.isFirstResponder, "Respect manual dismissal until the next lock")
+
+        setDisplay(locked: false)
+        session.simulateFrameForTesting(image)
+        XCTAssertTrue(textInput.becomeFirstResponder())
+        textInput.text = "desktop draft"
+        setDisplay(locked: true)
+        XCTAssertTrue(textInput.isSecureTextEntry, "Protect an existing keyboard even before the first lock frame")
+        XCTAssertEqual(textInput.text, "")
+        session.simulateFrameForTesting(image)
+        XCTAssertTrue(textInput.isFirstResponder)
+        textInput.text = "temporary test text"
+
+        setDisplay(locked: false)
+        XCTAssertFalse(textInput.isFirstResponder)
+        XCTAssertEqual(textInput.text, "")
+    }
+
     func testSessionToolbarKeepsAllActionsWhenResizing() throws {
         let controller = RemoteDesktopController(session: MobileSession(), prefs: MobilePreferences())
         let view = try XCTUnwrap(controller.view)

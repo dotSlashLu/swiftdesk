@@ -32,7 +32,8 @@ final class ClipboardFileTests: XCTestCase {
         let original = URL(fileURLWithPath: #filePath)
         let host = SwiftDeskHost(configuration: .init(
             files: testFileHandlers(copy: { Task { [original] } }),
-            identity: DeviceIdentity(), hostName: "Mac", port: 0, frameSource: SyntheticFrameSource()))
+            identity: DeviceIdentity(), hostName: "Mac", port: 0, frameSource: SyntheticFrameSource(),
+            onInputEvent: { _ in }))
         let port = try await host.start()
         let viewer = SwiftDeskClient(configuration: .init(
             files: .init(allowed: { true }, receive: { urls in

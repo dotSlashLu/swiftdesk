@@ -157,29 +157,42 @@ public final class SwiftDeskHost: @unchecked Sendable {
     }
 }
 
+private enum DisplayRequest: Sendable {
+    case fps(Int)
+    case viewport(ViewportResizeRequest)
+    case physical(UInt32)
+    case screenLockChanged
+}
+
 /// Process changes in order after capture starts, independently of the input reader.
 private func processDisplayRequests(
-    _ requests: AsyncStream<ControlMessage>, source: HostFrameSource, encoder: HardwareVideoEncoder,
+    _ requests: AsyncStream<DisplayRequest>, source: HostFrameSource, encoder: HardwareVideoEncoder,
     send: @Sendable (ControlMessage) async throws -> Void
 ) async {
     for await message in requests {
         guard !Task.isCancelled else { return }
         var ack: ViewportResizeAck?
         switch message {
-        case .updateFPS(let fps):
+        case .fps(let fps):
             encoder.updateFPS(fps)
             await source.updateTargetFPS(fps)
             continue
-        case .viewportResize(let request):
+        case .viewport(let request):
             ack = await source.resizeViewport(request)
-        case .selectDisplay(let id):
+        case .physical(let id):
             // A hot-unplug can race the selection. Report the actual layout even on failure.
             try? await source.selectPhysicalDisplay(id)
-        default:
-            continue
+        case .screenLockChanged:
+            #if os(macOS)
+            await (source as? ScreenCaptureEngine)?.showLockScreenDisplayIfNeeded()
+            #endif
         }
         guard !Task.isCancelled else { return }
         try? await send(.displayList(await source.availableDisplays()))
+        if case .screenLockChanged = message {
+            // Re-emit a frame so clients waiting on the new display revision aren't stalled on a static lock screen.
+            source.reemitLastFrame()
+        }
         if let ack { try? await send(.viewportResizeAck(ack)) }
         encoder.requestKeyframe()
         source.reemitLastFrame()
@@ -239,7 +252,7 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var filePipe: FilePipe?
     private let rate = AdaptiveVideoRate()
     private var displayWorker: Task<Void, Never>?
-    private let displayRequests = AsyncStream.makeStream(of: ControlMessage.self, bufferingPolicy: .bufferingOldest(64))
+    private let displayRequests = AsyncStream.makeStream(of: DisplayRequest.self, bufferingPolicy: .bufferingOldest(64))
     private var negotiated = SessionPreferences()
     private var videoQueue = AsyncPacketSender<VideoPacket>(capacity: 3)
     private var audioQueue = AsyncPacketSender<AudioPacket>(capacity: 32)
@@ -407,6 +420,12 @@ private final class ActivePeerSession: @unchecked Sendable {
             let displays = await config.frameSource.availableDisplays()
             var prefs = hello.preferences
             prefs.fileTransferAccepted = config.files != nil && prefs.fileTransferRequested == true
+            prefs.inputAllowed = config.onInputEvent != nil
+            #if os(macOS)
+            if config.frameSource is ScreenCaptureEngine {
+                prefs.inputAllowed = config.onInputEvent != nil && InputInjector.hasPostEventPermission()
+            }
+            #endif
             lock.withLock {
                 self.negotiated = prefs
                 self.isAuthenticated = true
@@ -521,7 +540,14 @@ private final class ActivePeerSession: @unchecked Sendable {
             }
             trackTask(task)
         case .input(let event):
-            if case .keyDown(8, let modifiers, _) = event, modifiers == .command,
+            guard lock.withLock({ negotiated.inputAllowed == true }) else { return }
+            let allowFileCopy: Bool
+            #if os(macOS)
+            allowFileCopy = !(config.frameSource is ScreenCaptureEngine && ScreenCaptureEngine.isScreenLocked())
+            #else
+            allowFileCopy = true
+            #endif
+            if allowFileCopy, case .keyDown(8, let modifiers, _) = event, modifiers == .command,
                let copy = config.files?.copiedFiles, let pipe = lock.withLock({ filePipe }) {
                 let result = await copy()
                 Task {
@@ -539,9 +565,11 @@ private final class ActivePeerSession: @unchecked Sendable {
             lock.withLock { videoEncoder }?.updateBitrate(bps)
             config.frameSource.reemitLastFrame()
         case .updateFPS(let fps):
-            displayRequests.continuation.yield(.updateFPS(fps: rate.setFPS(fps)))
-        case .viewportResize, .selectDisplay:
-            displayRequests.continuation.yield(message)
+            displayRequests.continuation.yield(.fps(rate.setFPS(fps)))
+        case .viewportResize(let request):
+            displayRequests.continuation.yield(.viewport(request))
+        case .selectDisplay(let id):
+            displayRequests.continuation.yield(.physical(id))
 
         case .disconnect:
             await stop()
@@ -621,8 +649,25 @@ private final class ActivePeerSession: @unchecked Sendable {
             let requests = displayRequests
             let source = config.frameSource
             #if os(macOS)
-            (source as? ScreenCaptureEngine)?.onDeferredResize = { request in
-                requests.continuation.yield(.viewportResize(request))
+            if let capture = source as? ScreenCaptureEngine {
+                capture.onDeferredResize = { request in
+                    requests.continuation.yield(.viewport(request))
+                }
+                trackTask(Task {
+                    var reportedLocked = displays.contains { $0.showsLockScreen == true }
+                    while !Task.isCancelled {
+                        let locked = ScreenCaptureEngine.isScreenLocked()
+                        if locked != reportedLocked {
+                            switch requests.continuation.yield(.screenLockChanged) {
+                            case .enqueued: reportedLocked = locked
+                            case .dropped: break
+                            case .terminated: return
+                            @unknown default: return
+                            }
+                        }
+                        try? await Task.sleep(for: .milliseconds(250))
+                    }
+                })
             }
             #endif
             let worker = Task { [weak self] in
@@ -636,7 +681,7 @@ private final class ActivePeerSession: @unchecked Sendable {
             let feedback = rate
             trackTask(Task { [weak self] in
                 await feedback.monitor(encoder: encoder, updateFPS: { fps in
-                    requests.continuation.yield(.updateFPS(fps: fps))
+                    requests.continuation.yield(.fps(fps))
                 }) { [weak self] message in
                     if encoder.isStalled {
                         if let self {

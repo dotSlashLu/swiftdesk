@@ -23,7 +23,6 @@
 "Add Your First Mac" = "Ersten Mac hinzufügen";
 "Adds keyboard input at the macOS lock and login screens." = "Ermöglicht Tastatureingaben auf dem macOS-Sperr- und Anmeldebildschirm.";
 "Discover Macs and advertise this Mac" = "Macs finden und diesen Mac freigeben";
-"After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "Prüfe den Zugriff erneut, nachdem du SwiftDesk in den Systemeinstellungen aktiviert hast. Falls er weiterhin inaktiv ist, starte den Host-Dienst neu. Dein Fortschritt wird gespeichert.";
 "All" = "Alle";
 "Allow Access…" = "Zugriff erlauben …";
 "Allow connections by IP address over your local network or VPN." = "Verbindungen per IP-Adresse im lokalen Netzwerk oder über VPN erlauben.";
@@ -34,13 +33,11 @@
 "Allow Keyboard Input…" = "Tastatureingabe erlauben …";
 "Allow Remote System Shortcuts…" = "Systemtastenkürzel für den entfernten Mac erlauben …";
 "Allow Screen Recording above so remote devices can see your screen." = "Erlaube oben die Bildschirmaufnahme, damit entfernte Geräte deinen Bildschirm sehen können.";
-"Allow SwiftDesk to control apps and post input. Accessibility may also need to be enabled." = "Erlaube SwiftDesk, Apps zu steuern und Eingabeereignisse zu senden. Möglicherweise musst du auch die Bedienungshilfen aktivieren.";
 "Allow WebSocket" = "WebSocket erlauben";
 "Allowed" = "Erlaubt";
 "Always use a relay for device IDs" = "Bei Geräte-IDs immer ein Relay verwenden";
 "API" = "API";
 "App" = "App";
-"App control is allowed. Keyboard and mouse event access is still missing; Allow Access requests that permission next." = "Die App-Steuerung ist erlaubt. Wähle „Zugriff erlauben“, um die noch fehlende Berechtigung für Tastatur- und Mausereignisse anzufordern.";
 "App language, display, audio and host service settings." = "Einstellungen für App-Sprache, Anzeige, Audio und Host-Dienst.";
 "App language, remote display and host service settings." = "Einstellungen für App-Sprache, Fernanzeige und Host-Dienst.";
 "Applied" = "Angewendet";
@@ -290,24 +287,15 @@
 "Remember this Mac" = "Diesen Mac merken";
 "Remembered for saved Macs." = "Wird für gespeicherte Macs übernommen.";
 "Remote audio" = "Remote-Audio";
-"Remote connections to this Mac will end. Saved Macs and your setup progress will be kept, and permission checks will resume automatically." = "Remoteverbindungen zu diesem Mac werden getrennt. Gespeicherte Macs und der Einrichtungsfortschritt bleiben erhalten. Berechtigungsprüfungen werden automatisch fortgesetzt.";
 "Remote desktop is offline" = "Das entfernte Gerät ist offline";
 "Remote display" = "Entfernter Bildschirm";
 "Remove %@" = "%@ entfernen";
 "Remove from Favorites" = "Aus Favoriten entfernen";
 "Remove saved Mac?" = "Gespeicherten Mac entfernen?";
 "Remove…" = "Entfernen …";
-"Request Again…" = "Erneut anfordern …";
 "request failed" = "Anfrage fehlgeschlagen";
 "Reset by the peer" = "Verbindung von der Gegenstelle zurückgesetzt";
 "Resolution" = "Auflösung";
-"Restart Host Service" = "Host-Dienst neu starten";
-"Restart Host Service…" = "Host-Dienst neu starten …";
-"Restart the host service?" = "Host-Dienst neu starten?";
-"Restarting" = "Neustart läuft";
-"Restarting service…" = "Dienst wird neu gestartet …";
-"Restarting the host service…" = "Host-Dienst wird neu gestartet …";
-"Restarting the host service… Your setup will resume here." = "Der Host-Dienst wird neu gestartet. Die Einrichtung wird anschließend hier fortgesetzt.";
 "Retina HiDPI" = "Retina HiDPI";
 "Retry" = "Erneut versuchen";
 "Return here to verify both app control and keyboard input." = "Kehre hierher zurück, um App-Steuerung und Tastatureingabe zu überprüfen.";
@@ -377,7 +365,6 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "Aktiviere beim Verbinden die Option zum Merken dieses Mac, um sein Passwort im Schlüsselbund zu sichern.";
 "The host screen is locked. Unlock it to control apps and move windows." = "Der Host-Bildschirm ist gesperrt. Entsperre ihn, um Apps zu steuern und Fenster zu verschieben.";
 "The host service did not respond. Try again." = "Der Host-Dienst antwortet nicht. Versuche es erneut.";
-"The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "Der Host-Dienst wurde nicht neu gestartet. Beende SwiftDesk, öffne es erneut und prüfe die Berechtigungen.";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "Der Host-Dienst wurde nicht gestartet. Prüfe, ob SwiftDesk.app den Verbindungsdienst enthält, und verbinde dich erneut.";
 "The password was rejected. Enter the current password from the host." = "Das Passwort wurde abgelehnt. Gib das aktuelle Passwort des Hosts ein.";
 "This removes the saved Mac and its connection password from your keychain." = "Der gespeicherte Mac wird entfernt und sein Verbindungspasswort aus dem Schlüsselbund gelöscht.";
@@ -450,3 +437,12 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "Systemkurzbefehle wie ⌃Leertaste und ⌘Leertaste bleiben derzeit auf diesem Mac. Erlaube den Zugriff, um sie an den entfernten Mac weiterzuleiten.";
 "Build" = "Build";
+"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "Aktive Fernverbindungen werden getrennt. SwiftDesk wird erneut geöffnet und prüft die Berechtigungen erneut.";
+"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "Wenn SwiftDesk in den Systemeinstellungen aktiviert ist und weiterhin Zugriff benötigt, beende und öffne SwiftDesk erneut, damit die Berechtigung wirksam wird.";
+"Quit & Reopen" = "Beenden & erneut öffnen";
+"Quit & Reopen…" = "Beenden & erneut öffnen…";
+"Quit and reopen SwiftDesk?" = "SwiftDesk beenden und erneut öffnen?";
+"Quit and reopen SwiftDesk, then check permissions again." = "Beende und öffne SwiftDesk erneut und prüfe dann die Berechtigungen.";
+"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "Wähle SwiftDesk aus, um die App-Steuerung und Eingaben zu erlauben. Fehlt SwiftDesk in der Liste, klicke zum Hinzufügen auf +.";
+"Keyboard and mouse access is missing." = "Der Zugriff auf Tastatur und Maus fehlt.";
+"App control access is missing." = "Die Berechtigung zum Steuern von Apps fehlt.";

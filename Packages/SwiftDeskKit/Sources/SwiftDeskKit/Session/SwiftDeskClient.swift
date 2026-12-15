@@ -60,6 +60,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
     private var pendingResizeContinuations: [UInt64: CheckedContinuation<ViewportResizeAck, Error>] = [:]
     private var pendingPingContinuations: [UInt64: CheckedContinuation<UInt64, Error>] = [:]
     private var nextResizeRequestID: UInt64 = 1
+    private var showingLockScreen = false
     private var pendingInputs: [RemoteInputEvent] = []
     private var isDrainingInputs = false
     private var receivedBytesSinceLastRead: UInt64 = 0
@@ -182,6 +183,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
                 if let files = config.files, result.negotiated.fileTransferAccepted == true {
                     filePipe = FilePipe(files) { try await tunnel.send(kind: .bulk, payload: $0) }
                 }
+                self.showingLockScreen = result.displays.contains { $0.showsLockScreen == true }
                 self.activeTunnel = tunnel
                 self.videoDecoder = vDecoder
                 self.audioDecoder = aDecoder
@@ -208,16 +210,18 @@ public final class SwiftDeskClient: @unchecked Sendable {
     }
 
     public func sendInput(_ event: RemoteInputEvent) async throws {
-        try await sendControlMessage(.input(event))
+        let target = lock.withLock { showingLockScreen ? event.targetingLockScreen() : event }
+        try await sendControlMessage(.input(target))
     }
 
     /// Enqueues a remote input event on a strict FIFO serial sender with latest-only coalescing
     /// for consecutive `.mouseMove` events. Guarantees `mouseDown`/`mouseUp`/`keyDown`/`keyUp`
     /// never overtake each other while preventing 120 Hz pointer bursts from queuing over WAN relays.
-    public func enqueueInput(_ event: RemoteInputEvent) {
+    public func enqueueInput(_ event: RemoteInputEvent, lockScreenOnly: Bool = false) {
         let shouldStartDrain: Bool = lock.withLock {
             guard activeTunnel != nil else { return false }
-            Self.appendCoalescedInput(event, to: &pendingInputs)
+            let target = (lockScreenOnly || showingLockScreen) ? event.targetingLockScreen() : event
+            Self.appendCoalescedInput(target, to: &pendingInputs)
             if isDrainingInputs {
                 return false
             }
@@ -415,7 +419,11 @@ public final class SwiftDeskClient: @unchecked Sendable {
             return false
 
         case .displayList(let displays):
-            lock.withLock { onDisplayList }?(displays)
+            let callback = lock.withLock {
+                showingLockScreen = displays.contains { $0.showsLockScreen == true }
+                return onDisplayList
+            }
+            callback?(displays)
             return false
 
         case .viewportResizeAck(let ack):
@@ -471,6 +479,7 @@ public final class SwiftDeskClient: @unchecked Sendable {
         activeTunnel = nil
         videoDecoder = nil
         audioDecoder = nil
+        showingLockScreen = false
         tasks.removeAll()
         pendingInputs.removeAll()
         isDrainingInputs = false

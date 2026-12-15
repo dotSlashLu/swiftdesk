@@ -52,38 +52,17 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
     var onDeferredResize: (@Sendable (ViewportResizeRequest) -> Void)?
     private var pendingResizeWhileLocked: ViewportResizeRequest?
     private var unlockMonitorTask: Task<Void, Never>?
-    private var screenLockObserver: NSObjectProtocol?
     private var sleepAssertionID: IOPMAssertionID = 0
 
     public var onActiveDisplayChanged: (@Sendable (CGDirectDisplayID) -> Void)?
 
-    public override init() {
-        super.init()
-        screenLockObserver = DistributedNotificationCenter.default().addObserver(
-            forName: NSNotification.Name("com.apple.screenIsLocked"),
-            object: nil,
-            queue: nil
-        ) { [weak self] _ in
-            guard let self, self.virtualDisplayManager.physicalDisplaysDisabled else { return }
-            // Never leave physical displays disabled when the host locks so loginwindow
-            // always renders the password box on the physical main monitor.
-            Task { [weak self] in
-                try? await self?.selectPhysicalDisplay(0)
-            }
-        }
-    }
-
-    deinit {
-        if let observer = screenLockObserver {
-            DistributedNotificationCenter.default().removeObserver(observer)
-        }
-    }
-
     public static func isScreenLocked() -> Bool {
         guard let dict = CGSessionCopyCurrentDictionary() as? [String: Any] else { return false }
-        if let locked = dict["CGSSessionScreenIsLocked"] as? Bool { return locked }
-        if let num = dict["CGSSessionScreenIsLocked"] as? NSNumber { return num.boolValue }
-        return false
+        return isScreenLocked(in: dict)
+    }
+
+    static func isScreenLocked(in session: [String: Any]) -> Bool {
+        session["CGSSessionScreenIsLocked"] as? Bool == true
     }
 
     private typealias SACLockScreenImmediateFn = @convention(c) () -> Void
@@ -117,6 +96,11 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         let mainID = virtualDisplayManager.physicalMainID ?? CGMainDisplayID()
         let active = stateLock.withLock { currentDisplayID } ?? mainID
         let virtualID = virtualDisplayManager.activeDisplayID
+
+        func showsLockScreen(_ id: CGDirectDisplayID) -> Bool? {
+            guard id == mainID, id == active, id != virtualID, Self.isScreenLocked() else { return nil }
+            return true
+        }
 
         if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true),
            !content.displays.isEmpty {
@@ -179,7 +163,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                     isVirtual: isVirtual,
                     isPrimary: scDisplay.displayID == mainID,
                     isActive: scDisplay.displayID == active,
-                    isDisabled: nil
+                    showsLockScreen: showsLockScreen(scDisplay.displayID)
                 ))
             }
             return descriptors
@@ -208,7 +192,8 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                 scaleFactor: max(1.0, scale),
                 isVirtual: isVirtual,
                 isPrimary: id == mainID,
-                isActive: id == active
+                isActive: id == active,
+                showsLockScreen: showsLockScreen(id)
             )
         }
     }
@@ -238,7 +223,8 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
     }
 
     public func selectPhysicalDisplay(_ id: UInt32) async throws {
-        let target = id == 0 ? (virtualDisplayManager.physicalMainID ?? CGMainDisplayID()) : id
+        // A display selection sent before locking can arrive after loginwindow takes over.
+        let target = id == 0 || Self.isScreenLocked() ? (virtualDisplayManager.physicalMainID ?? CGMainDisplayID()) : id
         let wasDisabled = virtualDisplayManager.physicalDisplaysDisabled
         let isKnownDisabled = virtualDisplayManager.disabledPhysicalDisplays.contains { $0.displayID == target }
         guard target != virtualDisplayManager.activeDisplayID,
@@ -265,6 +251,27 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
         // Move capture off the virtual screen before destroying its WindowServer object.
         try await startCaptureStream(displayID: target)
         await restorePhysicalDesktop()
+    }
+
+    var isShowingLockScreenDisplay: Bool {
+        let mainID = virtualDisplayManager.physicalMainID ?? CGMainDisplayID()
+        let active = stateLock.withLock { currentDisplayID }
+        let virtualID = virtualDisplayManager.activeDisplayID
+        return active == mainID && active != virtualID && !virtualDisplayManager.physicalDisplaysDisabled
+    }
+
+    func showLockScreenDisplayIfNeeded() async {
+        for attempt in 0..<4 {
+            guard Self.isScreenLocked() else { return }
+            if isShowingLockScreenDisplay { return }
+            do {
+                try await selectPhysicalDisplay(0)
+                return
+            } catch {
+                guard attempt < 3 else { return }
+                try? await Task.sleep(for: .milliseconds(250))
+            }
+        }
     }
 
     public func resizeViewport(_ request: ViewportResizeRequest) async -> ViewportResizeAck {

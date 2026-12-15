@@ -23,7 +23,6 @@
 "Add Your First Mac" = "最初の Mac を追加";
 "Adds keyboard input at the macOS lock and login screens." = "macOS のロック画面とログイン画面でキーボード入力を可能にします。";
 "Discover Macs and advertise this Mac" = "Mac を検出し、この Mac を公開";
-"After enabling SwiftDesk in System Settings, check again. If access still isn’t active, restart the host service. Your progress is saved." = "「システム設定」で SwiftDesk を許可してから、もう一度確認してください。まだ有効にならない場合は、ホストサービスを再起動してください。設定の進行状況は保存されます。";
 "All" = "すべて";
 "Allow Access…" = "アクセスを許可…";
 "Allow connections by IP address over your local network or VPN." = "ローカルネットワークまたは VPN 内で IP アドレスによる直接接続を許可します。";
@@ -34,13 +33,11 @@
 "Allow Keyboard Input…" = "キーボード入力を許可…";
 "Allow Remote System Shortcuts…" = "リモート Mac のシステムショートカットを許可…";
 "Allow Screen Recording above so remote devices can see your screen." = "リモートデバイスから画面を表示できるよう、上で「画面収録」を許可してください。";
-"Allow SwiftDesk to control apps and post input. Accessibility may also need to be enabled." = "SwiftDesk にアプリの操作と入力イベントの送信を許可してください。「アクセシビリティ」の許可も必要な場合があります。";
 "Allow WebSocket" = "WebSocket を許可";
 "Allowed" = "許可済み";
 "Always use a relay for device IDs" = "デバイス ID での接続には常に中継を使う";
 "API" = "API";
 "App" = "アプリ";
-"App control is allowed. Keyboard and mouse event access is still missing; Allow Access requests that permission next." = "アプリの操作は許可されています。「アクセスを許可」を選ぶと、キーボードとマウスのイベントに必要な権限を要求します。";
 "App language, display, audio and host service settings." = "アプリの言語、表示、音声、ホストサービスの設定です。";
 "App language, remote display and host service settings." = "アプリの言語、リモート表示、ホストサービスの設定です。";
 "Applied" = "適用済み";
@@ -290,24 +287,15 @@
 "Remember this Mac" = "この Mac を記憶";
 "Remembered for saved Macs." = "保存済みの Mac ごとに記憶されます。";
 "Remote audio" = "リモート音声";
-"Remote connections to this Mac will end. Saved Macs and your setup progress will be kept, and permission checks will resume automatically." = "この Mac へのリモート接続が終了します。保存済みの Mac と設定の進行状況は保持され、権限の確認は自動的に再開されます。";
 "Remote desktop is offline" = "リモートデバイスはオフラインです";
 "Remote display" = "リモートディスプレイ";
 "Remove %@" = "%@ を削除";
 "Remove from Favorites" = "よく使う項目から削除";
 "Remove saved Mac?" = "保存済みの Mac を削除しますか？";
 "Remove…" = "削除…";
-"Request Again…" = "もう一度要求…";
 "request failed" = "要求に失敗しました";
 "Reset by the peer" = "リモートデバイスが接続をリセットしました";
 "Resolution" = "解像度";
-"Restart Host Service" = "ホストサービスを再起動";
-"Restart Host Service…" = "ホストサービスを再起動…";
-"Restart the host service?" = "ホストサービスを再起動しますか？";
-"Restarting" = "再起動中";
-"Restarting service…" = "サービスを再起動中…";
-"Restarting the host service…" = "ホストサービスを再起動中…";
-"Restarting the host service… Your setup will resume here." = "ホストサービスを再起動中です。完了後、ここから設定を再開できます。";
 "Retina HiDPI" = "Retina HiDPI";
 "Retry" = "再試行";
 "Return here to verify both app control and keyboard input." = "ここに戻り、アプリの操作とキーボード入力の両方を確認してください。";
@@ -377,7 +365,6 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "接続時にこのMacを記憶するオプションを選ぶと、パスワードがキーチェーンに保存されます。";
 "The host screen is locked. Unlock it to control apps and move windows." = "ホストの画面はロック中です。アプリの操作やウインドウの移動にはロック解除が必要です。";
 "The host service did not respond. Try again." = "ホストサービスが応答しませんでした。もう一度お試しください。";
-"The host service did not restart. Quit and reopen SwiftDesk, then check permissions again." = "ホストサービスが再起動しませんでした。SwiftDesk を終了して開き直し、権限を確認してください。";
 "The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "ホストサービスが起動しませんでした。SwiftDesk.app に接続サービスが含まれていることを確認して再接続してください。";
 "The password was rejected. Enter the current password from the host." = "パスワードが拒否されました。ホストの現在のパスワードを入力してください。";
 "This removes the saved Mac and its connection password from your keychain." = "保存済みのMacを削除し、その接続パスワードをキーチェーンから削除します。";
@@ -450,3 +437,12 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "現在 ⌃Space や ⌘Space などのシステムショートカットはこの Mac で動作します。アクセスを許可するとリモート Mac に転送されます。";
 "Build" = "ビルド";
+"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "現在のリモート接続は切断されます。SwiftDesk を再度開き、アクセス権を確認します。";
+"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "システム設定で SwiftDesk を有効にして再確認してもアクセス権が必要と表示される場合は、SwiftDesk を終了して開き直すと設定が反映されます。";
+"Quit & Reopen" = "終了して再度開く";
+"Quit & Reopen…" = "終了して再度開く…";
+"Quit and reopen SwiftDesk?" = "SwiftDesk を終了して再度開きますか？";
+"Quit and reopen SwiftDesk, then check permissions again." = "SwiftDesk を終了して再度開き、アクセス権をもう一度確認してください。";
+"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "SwiftDesk を選んでアプリの操作と入力を許可してください。一覧にない場合は「+」をクリックして追加してください。";
+"Keyboard and mouse access is missing." = "キーボードとマウスへのアクセスが許可されていません。";
+"App control access is missing." = "アプリの操作が許可されていません。";

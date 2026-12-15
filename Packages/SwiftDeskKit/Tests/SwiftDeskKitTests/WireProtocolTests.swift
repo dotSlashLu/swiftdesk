@@ -51,4 +51,24 @@ final class WireProtocolTests: XCTestCase {
         XCTAssertThrowsError(try WireCodec.decodeVideo(Data([1, 2, 3])))
         XCTAssertThrowsError(try WireCodec.decodeAudio(Data([1, 2, 3])))
     }
+
+    func testLockScreenDisplayAndKeyboardEventsRoundTrip() throws {
+        let display = DisplayDescriptor(id: 2, name: "Display 1", width: 1920, height: 1080,
+                                        scaleFactor: 1, isVirtual: false, isPrimary: true,
+                                        isActive: true, showsLockScreen: true)
+        let messages: [ControlMessage] = [
+            .displayList([display]),
+            .input(.lockScreenText(text: "test")),
+            .input(.lockScreenKey(keyCode: 36, down: true, modifiers: [])),
+            .input(.lockScreenFlagsChanged(modifiers: .shift)),
+            .input(.focusLoginField),
+        ]
+
+        for message in messages {
+            XCTAssertEqual(try WireCodec.decodeControl(WireCodec.encodeControl(message)), message)
+        }
+
+        let oldDisplay = Data(#"{"id":2,"name":"Display 1","width":1920,"height":1080,"scaleFactor":1,"isVirtual":false,"isPrimary":true}"#.utf8)
+        XCTAssertNil(try JSONDecoder().decode(DisplayDescriptor.self, from: oldDisplay).showsLockScreen)
+    }
 }

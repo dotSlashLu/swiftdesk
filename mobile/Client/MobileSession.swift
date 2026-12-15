@@ -82,8 +82,13 @@ struct MobileFrame {
         var cgImage: CGImage?
         let status = VTCreateCGImageFromCVPixelBuffer(decoded.pixelBuffer, options: nil, imageOut: &cgImage)
         guard status == noErr, let cgImage else { return nil }
-        self.image = cgImage
-        self.desktopSize = CGSize(width: decoded.width, height: decoded.height)
+        self.init(image: cgImage, desktopSize: CGSize(width: decoded.width, height: decoded.height),
+                  display: display, displayRevision: displayRevision)
+    }
+
+    init(image: CGImage, desktopSize: CGSize, display: Int32, displayRevision: UInt64) {
+        self.image = image
+        self.desktopSize = desktopSize
         self.origin = .zero
         self.display = display
         self.displayRevision = displayRevision
@@ -433,9 +438,10 @@ final class MobileSession: ObservableObject {
                         audioPlayerRef.enqueuePCM(pcm)
                     },
                     onDisplayList: { [weak self] list in
+                        let (current, revision) = layoutBox.advance(for: list)
                         Task { @MainActor in
                             guard let self, self.generation == sessionGen else { return }
-                            self.applyDisplayList(list, box: layoutBox)
+                            self.applyDisplayList(list, current: current, revision: revision)
                         }
                     },
                     onDisconnect: { [weak self] error in
@@ -469,14 +475,15 @@ final class MobileSession: ObservableObject {
                 self.reconnectAttempt = 0
                 self.suspendedAt = nil
                 if !info.hostName.isEmpty { self.name = info.hostName }
-                self.inputAllowed = true
+                self.inputAllowed = info.negotiated.inputAllowed ?? true
                 self.audioAllowed = true
                 self.supportsAdaptiveDisplay = true
                 self.fitAvailable = true
                 self.transport = viaRelay ? "Relay (E2EE)" : "QUIC (Direct)"
                 self.secured = true
 
-                self.applyDisplayList(info.displays, box: layoutBox)
+                let (initialDisplay, initialRevision) = layoutBox.setInitial(for: info.displays)
+                self.applyDisplayList(info.displays, current: initialDisplay, revision: initialRevision)
                 self.phase = .awaitingFrame
                 self.recordDiagnostic("connected host=\(info.hostName) quic+hevc displays=\(info.displays.count)")
                 self.watchFirstFrame(generation: sessionGen, client: client)
@@ -534,6 +541,22 @@ final class MobileSession: ObservableObject {
             audioEnabled: false
         )
         phase = .awaitingFrame
+    }
+
+    func simulateDisplayListForTesting(_ displays: [DisplayDescriptor], inputAllowed: Bool) {
+        self.inputAllowed = inputAllowed
+        let active = displays.first { $0.isActive == true } ?? displays.first { $0.isPrimary } ?? displays.first
+        let current = Int32(bitPattern: active?.id ?? 0)
+        let revision = displayLayout.revision &+ 1
+        applyDisplayList(displays, current: current, revision: revision)
+        phase = .viewing
+    }
+
+    func simulateFrameForTesting(_ image: CGImage) {
+        let frame = MobileFrame(image: image, desktopSize: CGSize(width: image.width, height: image.height),
+                                display: displayLayout.current, displayRevision: displayLayout.revision)
+        latestFrame = frame
+        frames.send(frame)
     }
     #endif
 
@@ -764,23 +787,28 @@ final class MobileSession: ObservableObject {
         client.enqueueInput(.scroll(deltaX: Double(dx), deltaY: Double(dy), isPrecise: true))
     }
 
-    func key(_ code: UInt16, down: Bool, modifiers: UInt8) {
+    func focusLoginField() {
+        guard canTargetDisplay, displayLayout.locked else { return }
+        activeClient?.enqueueInput(.focusLoginField)
+    }
+
+    func key(_ code: UInt16, down: Bool, modifiers: UInt8, lockScreenOnly: Bool = false) {
         guard acceptingInput, let client = activeClient else { return }
         let mods = mapModifiers(modifiers)
         let event: RemoteInputEvent = down
             ? .keyDown(keyCode: code, modifiers: mods, characters: nil)
             : .keyUp(keyCode: code, modifiers: mods)
-        client.enqueueInput(event)
+        client.enqueueInput(event, lockScreenOnly: lockScreenOnly || displayLayout.locked)
     }
 
-    func tapKey(_ code: UInt16, modifiers: UInt8 = 0) {
-        key(code, down: true, modifiers: modifiers)
-        key(code, down: false, modifiers: modifiers)
+    func tapKey(_ code: UInt16, modifiers: UInt8 = 0, lockScreenOnly: Bool = false) {
+        key(code, down: true, modifiers: modifiers, lockScreenOnly: lockScreenOnly)
+        key(code, down: false, modifiers: modifiers, lockScreenOnly: lockScreenOnly)
     }
 
-    func text(_ text: String) {
+    func text(_ text: String, lockScreenOnly: Bool = false) {
         guard acceptingInput, !text.isEmpty, let client = activeClient else { return }
-        client.enqueueInput(.textInput(text: text))
+        client.enqueueInput(.textInput(text: text), lockScreenOnly: lockScreenOnly || displayLayout.locked)
     }
 
     func requestFocus(_ request: UInt64, display: Int32) {}
@@ -851,17 +879,16 @@ final class MobileSession: ObservableObject {
         }
     }
 
-    private func applyDisplayList(_ list: [DisplayDescriptor], box: DisplayLayoutSnapshotBox) {
+    private func applyDisplayList(_ list: [DisplayDescriptor], current: Int32, revision: UInt64) {
+        guard revision >= displayLayout.revision else { return }
         let active = list.first { $0.isActive == true } ?? list.first { $0.isPrimary } ?? list.first
-        let current = Int32(bitPattern: active?.id ?? 0)
-        let revision = displayLayout.revision &+ 1
         let screens = list.map {
             RemoteDisplay(displayID: $0.id, isPrimary: $0.isPrimary, isVirtual: $0.isVirtual,
                           name: $0.name, width: $0.width, height: $0.height, scale: $0.scaleFactor)
         }
-        box.update(display: current, revision: revision)
         displayLayout = RemoteDisplayLayout(displays: screens, current: current, revision: revision,
-                                            virtualDisplay: list.first { $0.isVirtual }?.name ?? "")
+                                            virtualDisplay: list.first { $0.isVirtual }?.name ?? "",
+                                            locked: active?.showsLockScreen == true)
         if case .physical(let requested) = lastDisplayAction {
             displayTimeout?.cancel()
             displayChange = (requested.map { $0.id == current } ?? (active?.isPrimary == true))
@@ -955,10 +982,24 @@ private final class DisplayLayoutSnapshotBox: @unchecked Sendable {
         lock.withLock { (display, revision) }
     }
 
-    func update(display: Int32, revision: UInt64) {
-        lock.withLock {
-            self.display = display
-            self.revision = revision
+    func setInitial(for list: [DisplayDescriptor]) -> (Int32, UInt64) {
+        let active = list.first { $0.isActive == true } ?? list.first { $0.isPrimary } ?? list.first
+        let current = Int32(bitPattern: active?.id ?? 0)
+        return lock.withLock {
+            if self.revision == 1 {
+                self.display = current
+            }
+            return (current, 1)
+        }
+    }
+
+    func advance(for list: [DisplayDescriptor]) -> (Int32, UInt64) {
+        let active = list.first { $0.isActive == true } ?? list.first { $0.isPrimary } ?? list.first
+        let current = Int32(bitPattern: active?.id ?? 0)
+        return lock.withLock {
+            self.display = current
+            self.revision &+= 1
+            return (self.display, self.revision)
         }
     }
 }

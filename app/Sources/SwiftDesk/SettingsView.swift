@@ -411,9 +411,6 @@ struct SettingsView: View {
                     Label(l10n("Permanent password saved"), systemImage: "checkmark.circle.fill")
                         .font(DeskStyle.detail).foregroundStyle(.green)
                 }
-                if let error = core.lastError {
-                    Text(l10n.message(error)).font(DeskStyle.detail).foregroundStyle(.orange).textSelection(.enabled)
-                }
                 Text(l10n("Used for unattended access. This is a connection password, separate from your macOS login password."))
                     .font(DeskStyle.detail)
                     .foregroundStyle(.secondary)

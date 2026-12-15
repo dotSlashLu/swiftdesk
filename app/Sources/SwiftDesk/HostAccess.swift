@@ -53,6 +53,20 @@ struct HostPermissionSnapshot: Decodable, Equatable {
 
     var readyForControl: Bool { screenRecording && granted(.accessibility) }
 
+    enum InputRequest {
+        case postEvents, appControl
+    }
+
+    var nextInputRequest: InputRequest? {
+        if !inputControl { return .postEvents }
+        return accessibility ? nil : .appControl
+    }
+
+    var partialInputStatus: String? {
+        guard accessibility != inputControl else { return nil }
+        return accessibility ? "Keyboard and mouse access is missing." : "App control access is missing."
+    }
+
     var summary: String {
         if readyForControl { return "Ready for remote control" }
         if screenRecording { return "Ready for view-only sharing" }
@@ -77,6 +91,8 @@ final class HostAccess: ObservableObject {
     private let core: CoreClient
     private let defaults: UserDefaults?
     private var generation = UUID()
+    private var lastInputRequest: HostPermissionSnapshot.InputRequest?
+    private var activationObserver: AnyCancellable?
 
     init(core: CoreClient, defaults: UserDefaults? = .standard) {
         self.core = core
@@ -84,9 +100,25 @@ final class HostAccess: ObservableObject {
         expanded = defaults?.string(forKey: "hostSetup.expanded").flatMap(HostPermission.init(rawValue:))
             ?? .screenRecording
         pendingPermission = defaults?.string(forKey: "hostSetup.pending").flatMap(HostPermission.init(rawValue:))
+        activationObserver = NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in self?.refresh() }
     }
 
-    var busy: Bool { checking || requesting != nil || core.restartingCore }
+    var busy: Bool { checking || requesting != nil }
+
+    func offersPermissionRequest(_ permission: HostPermission) -> Bool {
+        guard let snapshot, !snapshot.granted(permission) else { return false }
+        // One row covers two independent system prompts. Completing one can expose the other.
+        if permission == .accessibility, snapshot.partialInputStatus != nil {
+            return lastInputRequest != snapshot.nextInputRequest
+        }
+        return pendingPermission != permission
+    }
+
+    func showsReopenGuidance(for permission: HostPermission) -> Bool {
+        guard let snapshot, !snapshot.granted(permission) else { return false }
+        return pendingPermission == permission || (permission == .accessibility && snapshot.accessibility)
+    }
 
     func refresh() {
         guard core.connected, !busy, !core.isPreview else { return }
@@ -108,9 +140,10 @@ final class HostAccess: ObservableObject {
     }
 
     func request(_ permission: HostPermission) {
-        guard core.connected, !busy, !core.isPreview else { return }
+        guard core.connected, !busy, !core.isPreview, offersPermissionRequest(permission) else { return }
         expanded = permission
         pendingPermission = permission
+        if permission == .accessibility { lastInputRequest = snapshot?.nextInputRequest }
         requesting = permission
         error = nil
         let token = generation
@@ -135,6 +168,7 @@ final class HostAccess: ObservableObject {
 
     func applySnapshot(_ snapshot: HostPermissionSnapshot) {
         let previous = self.snapshot
+        if snapshot.granted(.accessibility) { lastInputRequest = nil }
         self.snapshot = snapshot
         lastChecked = Date()
         error = nil
@@ -169,17 +203,43 @@ final class HostAccess: ObservableObject {
         if snapshot?.granted(permission) != true { pendingPermission = permission }
     }
 
+    func reopenApp() {
+        guard !busy, !core.isPreview else { return }
+        let appURL = Bundle.main.bundleURL
+        guard appURL.pathExtension == "app" else {
+            error = "Quit and reopen SwiftDesk, then check permissions again."
+            return
+        }
+
+        // Wait for the old process to release its listening socket before Launch Services starts the app.
+        let relaunch = Process()
+        relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
+        relaunch.standardInput = FileHandle.nullDevice
+        relaunch.standardOutput = FileHandle.nullDevice
+        relaunch.standardError = FileHandle.nullDevice
+        relaunch.arguments = ["-c", """
+            for attempt in 1 2 3 4 5 6 7 8 9 10; do
+                if ! kill -0 "$1" 2>/dev/null; then
+                    exec /usr/bin/open -n "$2"
+                fi
+                sleep 0.5
+            done
+            """, "swiftdesk-reopen", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+        do {
+            try relaunch.run()
+            NSApp.terminate(nil)
+        } catch {
+            self.error = "Quit and reopen SwiftDesk, then check permissions again."
+        }
+    }
+
     static var hasSplitInputSettings: Bool {
         ProcessInfo.processInfo.isOperatingSystemAtLeast(
             OperatingSystemVersion(majorVersion: 27, minorVersion: 3, patchVersion: 0)
         )
     }
 
-    static var inputSettingsPane: String {
-        hasSplitInputSettings
-            ? "com.apple.settings.PrivacySecurity.extension"
-            : "com.apple.preference.security?Privacy_Accessibility"
-    }
+    static let inputSettingsPane = "com.apple.preference.security?Privacy_Accessibility"
 
     static var inputSettingsName: String {
         if hasSplitInputSettings { return "System & App Protection Override" }

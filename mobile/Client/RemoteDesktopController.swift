@@ -91,6 +91,9 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     private var focusedField: CGRect?
     private var caret: CGRect?
     private var secureField = false
+    private var lockScreenTyping = false
+    private var didOpenLockScreenKeyboard = false
+    private var lastDisplayLocked = false
     private var request: UInt64 = 0
     private var lastFocusResponse: UInt64 = 0
     private var autoKeyboardTap: (point: CGPoint, firstRequest: UInt64, deadline: ContinuousClock.Instant)?
@@ -150,6 +153,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         if !textInput.isFirstResponder { becomeFirstResponder() }
+        openLockScreenKeyboardIfNeeded()
         scheduleAutoCollapse()
     }
 
@@ -185,9 +189,15 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         scheduleFitResize()
         guard let frame else { return }
         let keyboard = view.convert(view.keyboardLayoutGuide.layoutFrame, to: canvas)
+        var visibleDesktop = canvas.bounds
+        if lockScreenTyping, textInput.isFirstResponder, keyboard.height > view.safeAreaInsets.bottom,
+           keyboard.width >= visibleDesktop.width * 0.8, keyboard.minY > visibleDesktop.minY,
+           keyboard.maxY >= visibleDesktop.maxY - view.safeAreaInsets.bottom {
+            visibleDesktop.size.height = min(visibleDesktop.height, keyboard.minY - visibleDesktop.minY)
+        }
         let anchor = lastTap.map { CGRect(x: $0.x - 6, y: $0.y - 8, width: 12, height: 16) }
         viewport = RemoteViewport(desktopSize: frame.desktopSize,
-                                  viewport: canvas.bounds, focus: focusedField ?? anchor, keyboard: keyboard,
+                                  viewport: visibleDesktop, focus: focusedField ?? anchor, keyboard: keyboard,
                                   zoom: zoom, pan: pan, caret: caret ?? anchor)
         if let viewport { imageLayer.frame = viewport.imageRect }
         updateCursorOverlay()
@@ -747,11 +757,21 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
             tracker.bottomAnchor.constraint(equalTo: guide.bottomAnchor),
         ])
 
-        textInput.onText = { [weak self] text in self?.session.text(text) }
+        textInput.onText = { [weak self] text in
+            guard let self else { return }
+            guard textInput.isFirstResponder else { return }
+            session.text(text, lockScreenOnly: lockScreenTyping)
+        }
         textInput.onKey = { [weak self] code in self?.editingKey(code) }
         textInput.onEnd = { [weak self] in
-            self?.focusWhileEditing?.cancel()
-            self?.keyboardButton.isSelected = false
+            guard let self else { return }
+            focusWhileEditing?.cancel()
+            keyboardButton.isSelected = false
+            if lockScreenTyping {
+                textInput.resetDraft(secure: secureField)
+                lockScreenTyping = false
+                view.setNeedsLayout()
+            }
         }
         let tools = UIToolbar()
         func key(_ title: String, _ code: UInt16) -> UIBarButtonItem {
@@ -837,6 +857,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
                 autoCollapseTask?.cancel()
                 releaseHeldInput()
                 hideKeyboard()
+                didOpenLockScreenKeyboard = false
                 autoFitTriggered = false
             } else if case .reconnectFailed = phase {
                 autoCollapseTask?.cancel()
@@ -854,8 +875,26 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         session.$displayLayout.combineLatest(session.$displayChange, session.$phase, session.$inputAllowed)
             .sink { [weak self] layout, change, phase, input in
                 guard let self else { return }
+                let wasLocked = lastDisplayLocked
+                lastDisplayLocked = layout.locked
+                if layout.locked {
+                    autoFitTriggered = false
+                    if !wasLocked { releaseHeldInput(lockScreenOnly: true) }
+                    if textInput.isFirstResponder, !lockScreenTyping {
+                        lockScreenTyping = true
+                        textInput.resetDraft(secure: true)
+                        textInput.reloadInputViews()
+                    }
+                    DispatchQueue.main.async { [weak self] in
+                        self?.openLockScreenKeyboardIfNeeded()
+                    }
+                } else {
+                    didOpenLockScreenKeyboard = false
+                    if wasLocked { releaseHeldInput(lockScreenOnly: true) }
+                    if lockScreenTyping { hideKeyboard() }
+                }
                 updateDisplayMenu(layout, change: change, phase: phase, input: input)
-                if phase == .viewing { triggerAutoFitIfNeeded() }
+                if phase == .viewing, !layout.locked { triggerAutoFitIfNeeded() }
                 view.setNeedsLayout()
             }.store(in: &subscriptions)
         session.$liveFPS.combineLatest(session.$rttMs, session.$transport, session.$secured)
@@ -952,6 +991,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         let base: String
         if layout.deferred { base = "Fit applies after unlock" }
         else if !session.inputAllowed { base = "View Only" }
+        else if layout.locked { base = "Mac Locked" }
         else if layout.isFitted { base = "Fit to Window" }
         else { base = session.transport }
 
@@ -984,6 +1024,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
             else if phase == .awaitingFrame { status.text = "Waiting for picture…" }
             else if layout.deferred { status.text = "Fit applies after unlock" }
             else if !input { status.text = "View Only" }
+            else if layout.locked { status.text = "Mac Locked" }
             else if layout.isFitted { status.text = "Fit to Window" }
             else {
                 updateStatusLine(fps: session.liveFPS, rtt: session.rttMs)
@@ -1106,6 +1147,8 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         if changedGeometry || changedSize { view.setNeedsLayout(); view.layoutIfNeeded() }
         updateCursorOverlay()
         CATransaction.commit()
+        openLockScreenKeyboardIfNeeded()
+        if changedGeometry { triggerAutoFitIfNeeded() }
     }
 
     private func ensureVirtualCursor() {
@@ -1216,7 +1259,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         cursorLayer.pulse(secondary: button == 2)
         guard button == 1 else { return }
         lastTap = remote
-        textInput.resetDraft(secure: secureField)
+        textInput.resetDraft(secure: secureField || lockScreenTyping)
         if !textInput.isFirstResponder { becomeFirstResponder() }
         if mayOpenKeyboard, GCKeyboard.coalesced == nil {
             autoKeyboardTap = (remote, request &+ 1, .now.advanced(by: .milliseconds(850)))
@@ -1234,7 +1277,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         guard let remote = viewport?.remotePoint(at: location) else { return }
         virtualCursor = remote
         lastTap = remote
-        textInput.resetDraft(secure: secureField)
+        textInput.resetDraft(secure: secureField || lockScreenTyping)
         if !textInput.isFirstResponder { becomeFirstResponder() }
         if mayOpenKeyboard, GCKeyboard.coalesced == nil {
             autoKeyboardTap = (remote, request &+ 1, .now.advanced(by: .milliseconds(850)))
@@ -1477,9 +1520,10 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     }
 
     private func editingKey(_ code: UInt16) {
-        session.tapKey(code)
+        guard textInput.isFirstResponder else { return }
+        session.tapKey(code, lockScreenOnly: lockScreenTyping)
         if code != 51 {
-            textInput.resetDraft(secure: secureField)
+            textInput.resetDraft(secure: secureField || lockScreenTyping)
             scheduleFocusAfterInput()
         }
     }
@@ -1491,9 +1535,15 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
 
     private func showKeyboard() {
         guard session.acceptingInput, !textInput.isFirstResponder else { return }
+        if session.displayLayout.locked, !session.canTargetDisplay { return }
         releaseHeldInput()
-        textInput.resetDraft(secure: secureField)
+        textInput.resetDraft(secure: secureField || session.displayLayout.locked)
         guard textInput.becomeFirstResponder() else { return }
+        lockScreenTyping = session.displayLayout.locked
+        if lockScreenTyping {
+            session.focusLoginField()
+            didOpenLockScreenKeyboard = true
+        }
         keyboardButton.isSelected = true
         guard session.supportsFocus else { return }
         focusWhileEditing?.cancel()
@@ -1506,9 +1556,30 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         }
     }
 
+    private func openLockScreenKeyboardIfNeeded() {
+        guard session.displayLayout.locked, !didOpenLockScreenKeyboard, session.canTargetDisplay,
+              frame?.displayRevision == session.displayLayout.revision,
+              view.window?.isKeyWindow == true else { return }
+        zoom = 1
+        pan = .zero
+        lastTap = nil
+        if textInput.isFirstResponder {
+            session.focusLoginField()
+            didOpenLockScreenKeyboard = true
+        } else {
+            showKeyboard()
+        }
+        view.setNeedsLayout()
+    }
+
     private func hideKeyboard() {
         autoKeyboardTap = nil
         focusWhileEditing?.cancel()
+        if lockScreenTyping {
+            textInput.resetDraft(secure: secureField)
+            lockScreenTyping = false
+            view.setNeedsLayout()
+        }
         if textInput.isFirstResponder {
             textInput.resignFirstResponder()
             becomeFirstResponder()
@@ -1535,14 +1606,14 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
     }
 
     private func updateFocus(_ focus: RemoteFocus) {
-        guard frame?.display == focus.display, focus.request >= lastFocusResponse else { return }
+        guard !lockScreenTyping, frame?.display == focus.display, focus.request >= lastFocusResponse else { return }
         lastFocusResponse = focus.request
         let changed = focusedField != focus.field || caret != focus.caret
         focusedField = focus.field
         caret = focus.caret
         if secureField != focus.secure {
             secureField = focus.secure
-            textInput.resetDraft(secure: secureField)
+            textInput.resetDraft(secure: secureField || lockScreenTyping)
         }
         if let tap = autoKeyboardTap, focus.request >= tap.firstRequest {
             if tap.deadline < .now {
@@ -1580,13 +1651,13 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
         super.pressesCancelled(presses, with: event)
     }
 
-    private func releaseHeldInput() {
+    private func releaseHeldInput(lockScreenOnly: Bool = false) {
         if let last = dragPoint { session.mouse(last, kind: 2, button: 1) }
         dragPoint = nil
         trackpadHoldingButton = false
         trackpadLastLocation = nil
         updateCursorOverlay()
-        for code in heldKeys.values { session.key(code, down: false, modifiers: 0) }
+        for code in heldKeys.values { session.key(code, down: false, modifiers: 0, lockScreenOnly: lockScreenOnly) }
         heldKeys.removeAll()
     }
 }
