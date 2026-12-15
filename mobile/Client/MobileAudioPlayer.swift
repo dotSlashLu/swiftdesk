@@ -21,6 +21,7 @@ final class MobileAudioPlayer: @unchecked Sendable {
         label: "com.swiftdesk.mobile.audio.decode",
         qos: .userInteractive
     )
+    private let decodeQueueKey = DispatchSpecificKey<Void>()
     private let ring: FloatRingBuffer
     private var converter: AudioConverterRef?
     private var engine: AVAudioEngine?
@@ -36,6 +37,7 @@ final class MobileAudioPlayer: @unchecked Sendable {
 
     init() {
         self.ring = FloatRingBuffer(capacity: 48_000 * 2 * Self.bufferDurationMs / 1_000)
+        decodeQueue.setSpecific(key: decodeQueueKey, value: ())
         installSessionObservers()
     }
 
@@ -82,8 +84,11 @@ final class MobileAudioPlayer: @unchecked Sendable {
     }
 
     private func stopSync() {
-        decodeQueue.sync {
+        // A queued callback can release the last reference to the player.
+        if DispatchQueue.getSpecific(key: decodeQueueKey) != nil {
             teardownOnQueue()
+        } else {
+            decodeQueue.sync { teardownOnQueue() }
         }
     }
 
