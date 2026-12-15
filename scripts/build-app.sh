@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds SwiftDesk.app or packages it in a signed disk image.
 #
-#   scripts/build-app.sh [debug|release] [--dmg]
+#   scripts/build-app.sh [debug|release] [--dmg|--notarize]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -14,7 +14,7 @@ VERSION="0.1.0"
 BUILD_NUMBER="$(date +%Y%m%d.%H%M)"
 
 usage() {
-  echo "usage: $0 [debug|release] [--dmg]" >&2
+  echo "usage: $0 [debug|release] [--dmg|--notarize]" >&2
   exit 2
 }
 
@@ -23,17 +23,26 @@ case "$PROFILE" in
   release) SWIFT_FLAGS=(-c release) ;;
   *) usage ;;
 esac
-[[ $# -le 2 && ( -z "$MODE" || "$MODE" == --dmg ) ]] || usage
+[[ $# -le 2 ]] || usage
+case "$MODE" in
+  ''|--dmg|--notarize) ;;
+  *) usage ;;
+esac
 
 # Use a stable identity when available so macOS can recognize existing privacy grants.
 IDENTITY="${CODESIGN_IDENTITY:-}"
 if [[ -z "$IDENTITY" ]]; then
   IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)" || IDENTITIES=""
-  IDENTITY="$(awk -F '"' '
+  IDENTITY="$(awk -F '"' -v mode="$MODE" '
     NF > 1 && !first { first = $2 }
     $2 ~ /^Developer ID Application:/ && !distribution { distribution = $2 }
-    END { print distribution ? distribution : first }
+    END { if (distribution) print distribution; else if (mode != "--notarize") print first }
   ' <<< "$IDENTITIES")"
+fi
+if [[ "$MODE" == --notarize && ( -z "$IDENTITY" || "$IDENTITY" == - ) ]]; then
+  echo "Notarization requires a Developer ID Application signing identity (certificate and private key)." >&2
+  echo "Install the identity in your keychain or select it with CODESIGN_IDENTITY." >&2
+  exit 1
 fi
 if [[ "$MODE" == --dmg && ( -z "$IDENTITY" || "$IDENTITY" == - ) ]]; then
   echo "A signed DMG requires a signing certificate in your keychain. Select one with CODESIGN_IDENTITY." >&2
@@ -44,7 +53,7 @@ if [[ -z "$IDENTITY" ]]; then
   IDENTITY=-
 fi
 
-if [[ "$MODE" == --dmg ]]; then
+if [[ -n "$MODE" ]]; then
   mkdir -p "$BUILD_DIR"
   STAGING_DIR="$(mktemp -d "$BUILD_DIR/.swiftdesk-dmg.XXXXXX")"
   trap 'rm -rf "$STAGING_DIR"' EXIT
@@ -96,19 +105,54 @@ PLIST
 
 xattr -cr "$APP" 2>/dev/null || true
 echo "==> signing SwiftDesk.app"
-codesign --force --sign "$IDENTITY" "$APP"
-codesign --verify --deep --strict "$APP"
+SIGN_FLAGS=()
+VERIFY_FLAGS=()
+if [[ "$MODE" == --notarize ]]; then
+  SIGN_FLAGS=(--timestamp)
+  # Require a Developer ID Application certificate, including when selected by hash.
+  VERIFY_FLAGS=(-R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+  codesign --force --sign "$IDENTITY" --options runtime "${SIGN_FLAGS[@]}" "$APP"
+else
+  codesign --force --sign "$IDENTITY" "$APP"
+fi
+codesign --verify --deep --strict ${VERIFY_FLAGS[@]+"${VERIFY_FLAGS[@]}"} "$APP"
 
-if [[ "$MODE" == --dmg ]]; then
+if [[ -n "$MODE" ]]; then
   ARCH="$(lipo -archs "$APP/Contents/MacOS/SwiftDesk")"
-  NAME="SwiftDesk-$VERSION-${ARCH// /-}-signed-$BUILD_NUMBER.dmg"
+  LABEL=signed
+  if [[ "$MODE" == --notarize ]]; then
+    LABEL=notarized
+  fi
+  NAME="SwiftDesk-$VERSION-${ARCH// /-}-$LABEL-$BUILD_NUMBER.dmg"
   IMAGE="$STAGING_DIR/$NAME"
   ln -s /Applications "$STAGING_DIR/volume/Applications"
   echo "==> creating $NAME"
   hdiutil create -fs HFS+ -format UDZO -volname SwiftDesk -srcfolder "$STAGING_DIR/volume" "$IMAGE"
-  codesign --sign "$IDENTITY" --identifier "$BUNDLE_ID.dmg" "$IMAGE"
-  codesign --verify --strict "$IMAGE"
+  codesign --sign "$IDENTITY" --identifier "$BUNDLE_ID.dmg" ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} "$IMAGE"
+  codesign --verify --strict ${VERIFY_FLAGS[@]+"${VERIFY_FLAGS[@]}"} "$IMAGE"
   hdiutil verify "$IMAGE"
+  if [[ "$MODE" == --notarize ]]; then
+    NOTARY_PROFILE="${NOTARY_PROFILE:-SwiftDesk}"
+    NOTARY_RESULT="$STAGING_DIR/notary-result.json"
+    echo "==> submitting $NAME to Apple for notarization"
+    if xcrun notarytool submit "$IMAGE" --keychain-profile "$NOTARY_PROFILE" \
+      --wait --output-format json > "$NOTARY_RESULT"; then
+      STATUS="$(plutil -extract status raw -o - "$NOTARY_RESULT" 2>/dev/null)" || STATUS=""
+    else
+      STATUS=""
+    fi
+    cat "$NOTARY_RESULT"
+    if [[ "$STATUS" != Accepted ]]; then
+      echo "Apple notarization did not complete successfully." >&2
+      SUBMISSION_ID="$(plutil -extract id raw -o - "$NOTARY_RESULT" 2>/dev/null)" || SUBMISSION_ID=""
+      if [[ -n "$SUBMISSION_ID" ]]; then
+        xcrun notarytool log "$SUBMISSION_ID" --keychain-profile "$NOTARY_PROFILE" >&2 || true
+      fi
+      exit 1
+    fi
+    xcrun stapler staple "$IMAGE"
+    xcrun stapler validate "$IMAGE"
+  fi
   mv -f "$IMAGE" "$BUILD_DIR/$NAME"
   echo "==> done: $BUILD_DIR/$NAME"
   exit 0

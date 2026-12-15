@@ -31,6 +31,17 @@ swift test --package-path app
 
 For an instant local smoke test without a second Mac or Screen Recording permission, connect to peer `mock`: SwiftDesk launches an in-process synthetic QUIC loopback host and streams real hardware-encoded HEVC video + AAC-ELD audio through the full Metal pipeline.
 
+#### macOS distribution outside the App Store
+
+Install a [Developer ID Application signing identity](https://developer.apple.com/help/account/certificates/create-developer-id-certificates/) (certificate and private key). Save your [Apple notarization credentials](https://developer.apple.com/documentation/security/customizing-the-notarization-workflow/) in Keychain once. Use your Apple Account, Developer Team ID, and an [app-specific password](https://support.apple.com/en-us/102654) when prompted.
+
+```sh
+xcrun notarytool store-credentials SwiftDesk
+make notarize
+```
+
+`make notarize` signs SwiftDesk with the hardened runtime and a secure timestamp, submits the signed DMG to Apple, and writes `build/SwiftDesk-*-notarized-*.dmg` after attaching and validating the ticket. Use `NOTARY_PROFILE` to select a different Keychain profile and `CODESIGN_IDENTITY` to select a signing identity when several are available.
+
 ### iOS & iPadOS
 
 ```sh
