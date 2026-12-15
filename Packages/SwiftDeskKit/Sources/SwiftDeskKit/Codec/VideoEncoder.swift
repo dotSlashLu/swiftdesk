@@ -9,6 +9,7 @@ import VideoToolbox
 public enum VideoCodecError: Error, LocalizedError {
     case sessionCreationFailed(OSStatus)
     case encodingFailed(OSStatus)
+    case encodingTimedOut
     case decodingFailed(OSStatus)
     case formatDescriptionFailed(OSStatus)
     case missingParameterSets
@@ -20,6 +21,8 @@ public enum VideoCodecError: Error, LocalizedError {
             return "VideoToolbox session creation failed (OSStatus \(status))."
         case .encodingFailed(let status):
             return "VideoToolbox encoding failed (OSStatus \(status))."
+        case .encodingTimedOut:
+            return "Timed out waiting for the video encoder."
         case .decodingFailed(let status):
             return "VideoToolbox decoding failed (OSStatus \(status))."
         case .formatDescriptionFailed(let status):
@@ -59,157 +62,395 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
         }
     }
 
+    // Never enter VideoToolbox from the capture, control or adaptive rate queues.
+    // The lock only protects pending work. Even a stuck XPC call must not hold it.
+    private static let maxInFlight = 2
     private let lock = NSLock()
+    private var requested: Configuration
+    private var requestedReduction = 0.0
+    private var forceNextKeyframe = true
+    private var invalidated = false
+    private var pendingFrame: (CVPixelBuffer, CMTime, @Sendable (Error) -> Void)?
+    private var pumpScheduled = false
+    private var encodingSince: ContinuousClock.Instant?
+
+    // Only the encoder queue touches the live compression session and in-flight FIFO.
+    private let queue = DispatchQueue(label: "com.swiftdesk.video.encoder", qos: .userInteractive)
     private var session: VTCompressionSession?
     private var config: Configuration
     private var qualityReduction = 0.0
     private var frameCounter: UInt64 = 0
-    private var forceNextKeyframe = true
+    private var inFlight: [FrameReply] = []
+    private var lastFailureHandler: (@Sendable (Error) -> Void)?
     private let onPacket: @Sendable (VideoPacket) -> Void
 
     public init(
         configuration: Configuration,
         onPacket: @escaping @Sendable (VideoPacket) -> Void
     ) throws {
+        self.requested = configuration
         self.config = configuration
         self.onPacket = onPacket
-        try recreateSessionLocked()
+        // Defer VTCompressionSessionCreate to the encoder queue on first frame so
+        // an XPC hang during initial session creation is covered by `isStalled`.
     }
 
     deinit {
-        invalidate()
+        if let session { VTCompressionSessionInvalidate(session) }
     }
 
     public func invalidate() {
-        lock.lock()
-        let current = session
-        session = nil
-        lock.unlock()
-        if let current {
-            VTCompressionSessionInvalidate(current)
+        let shouldStop = lock.withLock {
+            guard !invalidated else { return false }
+            invalidated = true
+            pendingFrame = nil
+            pumpScheduled = false
+            encodingSince = nil
+            return true
+        }
+        guard shouldStop else { return }
+        // Trade-off: if VT is permanently wedged inside a synchronous XPC call on `queue`,
+        // this cleanup waits behind it (retaining that queue thread until process exit) rather
+        // than blocking session teardown and virtual-display recovery.
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.inFlight.removeAll()
+            self.lastFailureHandler = nil
+            if let session = self.session { VTCompressionSessionInvalidate(session) }
+            self.session = nil
         }
     }
 
     public func requestKeyframe() {
-        lock.lock()
-        forceNextKeyframe = true
-        lock.unlock()
+        lock.withLock { forceNextKeyframe = true }
     }
 
     public func updateBitrate(_ bps: Int) {
-        let clamped = max(500_000, min(bps, 80_000_000))
-        lock.lock()
-        config.bitrateBps = clamped
-        forceNextKeyframe = true
-        if let session { applyRateControl(to: session) }
-        lock.unlock()
+        lock.withLock {
+            requested.bitrateBps = max(500_000, min(bps, 80_000_000))
+            forceNextKeyframe = true
+        }
     }
 
     func setQualityReduction(_ reduction: Double) {
-        lock.withLock {
-            qualityReduction = reduction
-            if let session { applyRateControl(to: session) }
-        }
+        lock.withLock { requestedReduction = reduction }
     }
 
     public func updateFPS(_ fps: Int) {
-        let clamped = max(15, min(fps, 120))
-        lock.lock()
-        config.fps = clamped
-        let current = session
-        lock.unlock()
-        if let current {
-            VTSessionSetProperty(current, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: clamped as CFNumber)
-            VTSessionSetProperty(current, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (clamped * 60) as CFNumber)
-        }
+        lock.withLock { requested.fps = max(15, min(fps, 120)) }
     }
 
     public func reconfigure(_ newConfig: Configuration) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        if config == newConfig, session != nil { return }
-        if let old = session {
-            VTCompressionSessionInvalidate(old)
-            session = nil
+        try queue.sync {
+            let reduction = try lock.withLock {
+                guard !invalidated else { throw VideoCodecError.encodingFailed(kVTInvalidSessionErr) }
+                requested = newConfig
+                return requestedReduction
+            }
+            do {
+                try drainInFlight(untilCount: 0)
+                if try apply(newConfig, reduction: reduction) { requestKeyframe() }
+            } catch {
+                invalidateOnQueue()
+                throw error
+            }
         }
-        config = newConfig
-        forceNextKeyframe = true
-        try recreateSessionLocked()
+    }
+
+    private func apply(_ next: Configuration, reduction: Double) throws -> Bool {
+        let previous = config
+        let previousReduction = qualityReduction
+        config = next
+        qualityReduction = reduction
+        guard let session, previous.codec == next.codec,
+              previous.width == next.width, previous.height == next.height else {
+            if let old = self.session { VTCompressionSessionInvalidate(old) }
+            self.session = nil
+            try createSession()
+            return true
+        }
+        if previous.bitrateBps != next.bitrateBps || previousReduction != reduction {
+            applyRateControl(to: session)
+        }
+        if previous.fps != next.fps {
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: next.fps as CFNumber)
+            VTSessionSetProperty(session, key: kVTCompressionPropertyKey_MaxKeyFrameInterval, value: (next.fps * 60) as CFNumber)
+        }
+        return false
+    }
+
+    // Covers both synchronous VT XPC hangs (including initial session creation and resizes)
+    // and missing output callbacks while frames are in flight.
+    var isStalled: Bool {
+        lock.withLock {
+            guard !invalidated, let encodingSince else { return false }
+            return ContinuousClock.now - encodingSince >= .seconds(6)
+        }
+    }
+
+    #if DEBUG
+    func forceStalledForTesting() {
+        lock.withLock {
+            guard !invalidated else { return }
+            encodingSince = ContinuousClock.now - .seconds(10)
+        }
+    }
+    #endif
+
+    /// Real-time input may outpace hardware. Coalesce before assigning frame numbers
+    /// so discarded raw buffers never look like lost interdependent packets.
+    func submit(pixelBuffer: CVPixelBuffer, presentationTime: CMTime,
+                onFailure: @escaping @Sendable (Error) -> Void) {
+        let shouldSchedule = lock.withLock { () -> Bool in
+            guard !invalidated else { return false }
+            pendingFrame = (pixelBuffer, presentationTime, onFailure)
+            if encodingSince == nil { encodingSince = .now }
+            guard !pumpScheduled else { return false }
+            pumpScheduled = true
+            return true
+        }
+        guard shouldSchedule else { return }
+        queue.async { [self] in pump() }
     }
 
     public func encode(pixelBuffer: CVPixelBuffer, presentationTime: CMTime) throws {
-        let width = CVPixelBufferGetWidth(pixelBuffer)
-        let height = CVPixelBufferGetHeight(pixelBuffer)
-
-        lock.lock()
-        if width != config.width || height != config.height || session == nil {
-            if let old = session {
-                VTCompressionSessionInvalidate(old)
-                session = nil
+        try queue.sync {
+            do { try encodeOnQueue(pixelBuffer, presentationTime, pipelineLimit: 1) }
+            catch {
+                invalidateOnQueue()
+                throw error
             }
-            config.width = width
-            config.height = height
-            forceNextKeyframe = true
-            do { try recreateSessionLocked() } catch { lock.unlock(); throw error }
         }
-        guard let currentSession = session else {
-            lock.unlock()
-            throw VideoCodecError.sessionCreationFailed(-1)
-        }
-        let shouldForceKey = forceNextKeyframe
-        forceNextKeyframe = false
-        let currentConfig = config
-        let frameIndex = frameCounter
-        frameCounter += 1
-        lock.unlock()
+    }
 
-        var frameProperties: CFDictionary?
-        if shouldForceKey {
-            frameProperties = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary
+    private func pump() {
+        guard drainReadyInFlight() else { return }
+        while true {
+            if inFlight.count >= Self.maxInFlight {
+                lock.withLock {
+                    pumpScheduled = false
+                    if !invalidated, let oldest = inFlight.first {
+                        encodingSince = oldest.submittedAt
+                    }
+                }
+                return
+            }
+            let next = lock.withLock { () -> (CVPixelBuffer, CMTime, @Sendable (Error) -> Void)? in
+                if invalidated {
+                    pendingFrame = nil
+                    pumpScheduled = false
+                    encodingSince = nil
+                    return nil
+                }
+                guard let frame = pendingFrame else {
+                    pumpScheduled = false
+                    encodingSince = inFlight.first?.submittedAt
+                    return nil
+                }
+                pendingFrame = nil
+                if encodingSince == nil { encodingSince = .now }
+                return frame
+            }
+            guard let (buffer, pts, onFailure) = next else { return }
+            lastFailureHandler = onFailure
+            do {
+                try encodeOnQueue(buffer, pts, pipelineLimit: Self.maxInFlight)
+            } catch {
+                failOnQueue(error)
+                return
+            }
+            guard drainReadyInFlight() else { return }
+        }
+    }
+
+    private func onFrameCompleted() {
+        guard !lock.withLock({ invalidated }) else {
+            inFlight.removeAll()
+            return
+        }
+        guard drainReadyInFlight() else { return }
+        let shouldPump = lock.withLock { () -> Bool in
+            guard !invalidated else { return false }
+            if pendingFrame != nil {
+                guard !pumpScheduled else { return false }
+                pumpScheduled = true
+                return true
+            }
+            encodingSince = inFlight.first?.submittedAt
+            return false
+        }
+        if shouldPump { pump() }
+    }
+
+    private func invalidateOnQueue() {
+        inFlight.removeAll()
+        lastFailureHandler = nil
+        if let session { VTCompressionSessionInvalidate(session) }
+        session = nil
+        lock.withLock {
+            invalidated = true
+            pendingFrame = nil
+            pumpScheduled = false
+            encodingSince = nil
+        }
+    }
+
+    private func failOnQueue(_ error: Error) {
+        let wasInvalidated = lock.withLock { invalidated }
+        let handler = lastFailureHandler
+        invalidateOnQueue()
+        guard !wasInvalidated else { return }
+        handler?(error)
+    }
+
+    private func encodeOnQueue(_ pixelBuffer: CVPixelBuffer, _ pts: CMTime, pipelineLimit: Int) throws {
+        let (next, reduction, force) = try lock.withLock {
+            guard !invalidated else { throw VideoCodecError.encodingFailed(kVTInvalidSessionErr) }
+            requested.width = CVPixelBufferGetWidth(pixelBuffer)
+            requested.height = CVPixelBufferGetHeight(pixelBuffer)
+            defer { forceNextKeyframe = false }
+            return (requested, requestedReduction, forceNextKeyframe)
+        }
+        let needsSessionChange = session == nil || config.codec != next.codec ||
+            config.width != next.width || config.height != next.height
+        let needsPropertyChange = config.bitrateBps != next.bitrateBps ||
+            qualityReduction != reduction || config.fps != next.fps
+        if needsSessionChange || needsPropertyChange {
+            // Drain all in-flight frames before mutating VT properties or invalidating the session.
+            try drainInFlight(untilCount: 0)
+        } else if inFlight.count >= pipelineLimit {
+            try drainInFlight(untilCount: max(0, pipelineLimit - 1))
         }
 
-        let callback = onPacket
+        let replacing = try apply(next, reduction: reduction)
+        guard let session else { throw VideoCodecError.encodingFailed(kVTInvalidSessionErr) }
+        var properties: CFDictionary?
+        if force || replacing {
+            properties = [kVTEncodeFrameOptionKey_ForceKeyFrame: kCFBooleanTrue!] as CFDictionary
+        }
+
+        let now = ContinuousClock.now
+        let reply = FrameReply(config: next, submittedAt: now)
         let status = VTCompressionSessionEncodeFrame(
-            currentSession,
-            imageBuffer: pixelBuffer,
-            presentationTimeStamp: presentationTime,
-            duration: CMTime(value: 1, timescale: CMTimeScale(max(1, currentConfig.fps))),
-            frameProperties: frameProperties,
-            infoFlagsOut: nil
-        ) { encodeStatus, _, sampleBuffer in
-            guard encodeStatus == noErr, let sampleBuffer else { return }
-            guard let packet = Self.extractPacket(
-                from: sampleBuffer,
-                config: currentConfig,
-                frameIndex: frameIndex
-            ) else { return }
-            callback(packet)
+            session, imageBuffer: pixelBuffer, presentationTimeStamp: pts,
+            duration: CMTime(value: 1, timescale: CMTimeScale(max(1, next.fps))),
+            frameProperties: properties, infoFlagsOut: nil
+        ) { [weak self] status, _, sample in
+            reply.complete(status: status, sample: sample)
+            self?.queue.async { [weak self] in self?.onFrameCompleted() }
         }
-        guard status == noErr else {
-            throw VideoCodecError.encodingFailed(status)
+        guard status == noErr else { throw VideoCodecError.encodingFailed(status) }
+        inFlight.append(reply)
+        lock.withLock {
+            if !invalidated { encodingSince = inFlight.first?.submittedAt ?? now }
+        }
+        // Wait for the first frame after session creation so initial pixel-buffer negotiation
+        // completes before overlapping steady-state frames (and keep synchronous encode() blocking).
+        if replacing || pipelineLimit <= 1 {
+            try drainInFlight(untilCount: 0)
+        }
+    }
+
+    private func drainReadyInFlight() -> Bool {
+        var drainedAny = false
+        while let head = inFlight.first, head.isCompleted {
+            inFlight.removeFirst()
+            drainedAny = true
+            do {
+                try emit(head)
+            } catch {
+                failOnQueue(error)
+                return false
+            }
+        }
+        if drainedAny {
+            lock.withLock {
+                if !invalidated {
+                    encodingSince = inFlight.first?.submittedAt ?? (pendingFrame == nil ? nil : .now)
+                }
+            }
+        }
+        return true
+    }
+
+    private func drainInFlight(untilCount targetCount: Int) throws {
+        while inFlight.count > targetCount {
+            let head = inFlight.removeFirst()
+            guard head.ready.wait(timeout: .now() + 5) == .success else {
+                throw VideoCodecError.encodingTimedOut
+            }
+            try emit(head)
+            lock.withLock {
+                if !invalidated { encodingSince = inFlight.first?.submittedAt ?? .now }
+            }
+        }
+    }
+
+    private func emit(_ reply: FrameReply) throws {
+        let (status, sample) = reply.takeResult()
+        guard status == noErr else { throw VideoCodecError.encodingFailed(status) }
+        guard let sample,
+              let packet = Self.extractPacket(from: sample, config: reply.config, frameIndex: frameCounter) else {
+            requestKeyframe()
+            return
+        }
+        guard !lock.withLock({ invalidated }) else { return }
+        frameCounter &+= 1
+        onPacket(packet)
+    }
+
+    private final class FrameReply: @unchecked Sendable {
+        private let lock = NSLock()
+        let ready = DispatchSemaphore(value: 0)
+        let config: Configuration
+        let submittedAt: ContinuousClock.Instant
+        private var completed = false
+        private var status: OSStatus = noErr
+        private var sample: CMSampleBuffer?
+
+        init(config: Configuration, submittedAt: ContinuousClock.Instant) {
+            self.config = config
+            self.submittedAt = submittedAt
+        }
+
+        func complete(status: OSStatus, sample: CMSampleBuffer?) {
+            lock.withLock {
+                self.status = status
+                self.sample = sample
+                self.completed = true
+            }
+            ready.signal()
+        }
+
+        var isCompleted: Bool { lock.withLock { completed } }
+
+        func takeResult() -> (OSStatus, CMSampleBuffer?) {
+            lock.withLock {
+                defer { sample = nil }
+                return (status, sample)
+            }
         }
     }
 
     public func flush() {
-        lock.lock()
-        let current = session
-        lock.unlock()
-        if let current {
-            VTCompressionSessionCompleteFrames(current, untilPresentationTimeStamp: .invalid)
+        queue.sync {
+            do { try drainInFlight(untilCount: 0) }
+            catch { failOnQueue(error) }
         }
     }
 
     // MARK: - Private
 
-    private func recreateSessionLocked() throws {
+    private func createSession() throws {
         let codecType: CMVideoCodecType = (config.codec == .hevc)
             ? kCMVideoCodecType_HEVC
             : kCMVideoCodecType_H264
 
         // Use Apple Silicon hardware constant-quality VBR (without EnableLowLatencyRateControl /
         // DataRateLimits, which force strict CBR per-frame budgets that crush static desktop text
-        // to ~25 dB and drop frames on keyframes). Low latency is guaranteed via RealTime=true,
-        // AllowFrameReordering=false, and MaxFrameDelayCount=0.
+        // to ~25 dB and drop frames on keyframes). RealTime=true with AllowFrameReordering=false
+        // keeps output strictly in-order and low-latency (Apple hardware HEVC returns
+        // kVTPropertyNotSupportedErr for MaxFrameDelayCount).
         var created: VTCompressionSession?
         let status = VTCompressionSessionCreate(
             allocator: kCFAllocatorDefault,
@@ -229,7 +470,6 @@ public final class HardwareVideoEncoder: @unchecked Sendable {
 
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_RealTime, value: kCFBooleanTrue)
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
-        VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: 0 as CFNumber)
         VTSessionSetProperty(newSession, key: kVTCompressionPropertyKey_ExpectedFrameRate, value: config.fps as CFNumber)
         applyRateControl(to: newSession)
         // Reliable QUIC / WSS transports never drop packets, so avoid redundant 4s periodic

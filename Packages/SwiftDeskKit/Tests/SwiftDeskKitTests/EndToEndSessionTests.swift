@@ -8,6 +8,124 @@ import XCTest
 @testable import SwiftDeskKit
 
 final class EndToEndSessionTests: XCTestCase {
+    func testReconnectAfterRapidVideoChangesDeliversFirstFrame() async throws {
+        let host = SwiftDeskHost(configuration: .init(
+            identity: DeviceIdentity(), hostName: "Reconnect", port: 0,
+            frameSource: SyntheticFrameSource(width: 640, height: 360)
+        ))
+        let port = try await host.start()
+        defer { Task { await host.stop() } }
+        for round in 0..<4 {
+            let client = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+            let width = round.isMultiple(of: 2) ? 960 : 640
+            let first = expectation(description: "Fresh frame on connection \(round)")
+            let resized = expectation(description: "Resized video on connection \(round)")
+            client.setCallbacks(onVideoFrame: { frame in
+                if frame.width == width { resized.fulfill() } else { first.fulfill() }
+            })
+            first.assertForOverFulfill = false
+            resized.assertForOverFulfill = false
+            _ = try await client.connect(host: "127.0.0.1", port: port)
+            await fulfillment(of: [first], timeout: 5)
+            for i in 0..<12 {
+                try await client.updateBitrate(i.isMultiple(of: 2) ? 4_000_000 : 16_000_000)
+                try await client.updateFPS(i.isMultiple(of: 2) ? 30 : 60)
+                try await client.requestKeyframe()
+            }
+            let ack = try await client.requestViewportResize(widthPoints: width / 2,
+                                                             heightPoints: 270, scaleFactor: 2)
+            XCTAssertTrue(ack.accepted)
+            await fulfillment(of: [resized], timeout: 5)
+            try await client.requestKeyframe()
+            await client.disconnect()
+        }
+    }
+
+    func testStalledEncoderWatchdogNotifiesClientAndStopsHost() async throws {
+        final class Box<T>: @unchecked Sendable {
+            private let lock = NSLock()
+            private var value: T
+            init(_ value: T) { self.value = value }
+            func set(_ v: T) { lock.withLock { value = v } }
+            func get() -> T { lock.withLock { value } }
+        }
+
+        let source = TeardownCheckingFrameSource(delayStart: false)
+        let capturedEncoder = Box<HardwareVideoEncoder?>(nil)
+        var config = SwiftDeskHostConfiguration(
+            identity: DeviceIdentity(), hostName: "StallWatchdog", port: 0,
+            frameSource: source
+        )
+        config.onVideoEncoderCreated = { encoder in
+            capturedEncoder.set(encoder)
+        }
+        let host = SwiftDeskHost(configuration: config)
+        let port = try await host.start()
+        defer { Task { await host.stop() } }
+
+        let client = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+        let disconnectReason = Box<String?>(nil)
+        let disconnected = expectation(description: "Client receives stall disconnect")
+        client.setCallbacks(onVideoFrame: { _ in }, onDisconnect: { err in
+            disconnectReason.set(err?.localizedDescription)
+            disconnected.fulfill()
+        })
+
+        _ = try await client.connect(host: "127.0.0.1", port: port)
+        await source.waitForStart()
+
+        let encoder = try XCTUnwrap(capturedEncoder.get())
+        encoder.forceStalledForTesting()
+        XCTAssertTrue(encoder.isStalled)
+
+        // AdaptiveVideoRate.monitor ticks every 1s, sees encoder.isStalled, sends disconnect, and calls stop().
+        await fulfillment(of: [disconnected], timeout: 5)
+        await source.waitForStop()
+        XCTAssertFalse(source.isRunning)
+        XCTAssertFalse(source.stopSawCancellation)
+        XCTAssertTrue(disconnectReason.get()?.contains("Timed out waiting for the video encoder.") == true,
+                      "Unexpected disconnect reason: \(String(describing: disconnectReason.get()))")
+        await client.disconnect()
+    }
+
+    func testStopRunsUncancelledAndStopsLateFrameSourceStart() async throws {
+        // 1. Verify frameSource.stop() runs without task cancellation when peer disconnects.
+        let cancelCheck = TeardownCheckingFrameSource(delayStart: false)
+        let host1 = SwiftDeskHost(configuration: .init(
+            identity: DeviceIdentity(), hostName: "TeardownCheck", port: 0,
+            frameSource: cancelCheck
+        ))
+        let port1 = try await host1.start()
+        defer { Task { await host1.stop() } }
+        let client1 = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+        _ = try await client1.connect(host: "127.0.0.1", port: port1)
+        await cancelCheck.waitForStart()
+        await client1.disconnect()
+        await cancelCheck.waitForStop()
+        XCTAssertFalse(cancelCheck.stopSawCancellation)
+        XCTAssertFalse(cancelCheck.isRunning)
+
+        // 2. Verify host.stop() racing frameSource.start() still stops the late-started capture.
+        let slowStart = TeardownCheckingFrameSource(delayStart: true)
+        let host2 = SwiftDeskHost(configuration: .init(
+            identity: DeviceIdentity(), hostName: "SlowStart", port: 0,
+            frameSource: slowStart
+        ))
+        let port2 = try await host2.start()
+        let client2 = SwiftDeskClient(configuration: .init(identity: DeviceIdentity(), clientName: "Viewer"))
+        _ = try await client2.connect(host: "127.0.0.1", port: port2)
+        await slowStart.waitForStart()
+        let hostStopTask = Task { await host2.stop() }
+        // Wait for host.stop() (session.stop + host frameSource.stop) while start() is still suspended.
+        await hostStopTask.value
+        let stopsBeforeRelease = slowStart.currentStopCount
+        slowStart.releaseStart()
+        await slowStart.waitForStop(count: stopsBeforeRelease + 1)
+        XCTAssertFalse(slowStart.isRunning)
+        XCTAssertFalse(slowStart.stopSawCancellation)
+        await client2.disconnect()
+    }
+
     func testBonjourRequiresExplicitOptIn() {
         let config = SwiftDeskHostConfiguration(identity: DeviceIdentity(), hostName: "Mac",
                                                 frameSource: SyntheticFrameSource(width: 640, height: 360))
@@ -290,4 +408,105 @@ private final class TwoScreens: HostFrameSource, @unchecked Sendable {
     }
     func updateTargetFPS(_ fps: Int) async {}
     func stop() async {}
+}
+
+private final class TeardownCheckingFrameSource: HostFrameSource, @unchecked Sendable {
+    private let lock = NSLock()
+    private let delayStart: Bool
+    private var running = false
+    private var sawCancellation = false
+    private var started = false
+    private var stopCount = 0
+    private var startGateReleased = false
+    private var startWaiters: [CheckedContinuation<Void, Never>] = []
+    private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+    private var stopWaiters: [(Int, CheckedContinuation<Void, Never>)] = []
+
+    init(delayStart: Bool) { self.delayStart = delayStart }
+
+    var isRunning: Bool { lock.withLock { running } }
+    var stopSawCancellation: Bool { lock.withLock { sawCancellation } }
+    var currentStopCount: Int { lock.withLock { stopCount } }
+
+    func availableDisplays() async -> [DisplayDescriptor] {
+        [DisplayDescriptor(id: 1, name: "Test", width: 640, height: 360, scaleFactor: 1, isVirtual: false, isPrimary: true, isActive: true)]
+    }
+
+    func start(displayID: UInt32?, targetFPS: Int, audioEnabled: Bool,
+               onVideoFrame: @escaping @Sendable (CVPixelBuffer, CMTime, UInt16) -> Void,
+               onAudioPCM: @escaping @Sendable ([Float], UInt64) -> Void) async throws {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            started = true
+            defer { startWaiters.removeAll() }
+            return startWaiters
+        }
+        waiters.forEach { $0.resume() }
+        if delayStart {
+            await withCheckedContinuation { cont in
+                let ready = lock.withLock { () -> Bool in
+                    if startGateReleased { return true }
+                    releaseWaiters.append(cont)
+                    return false
+                }
+                if ready { cont.resume() }
+            }
+        }
+        lock.withLock { running = true }
+    }
+
+    func selectPhysicalDisplay(_ id: UInt32) async throws {}
+    func resizeViewport(_ request: ViewportResizeRequest) async -> ViewportResizeAck {
+        ViewportResizeAck(requestID: request.requestID, accepted: true, actualWidth: 640, actualHeight: 360, actualScaleFactor: 1)
+    }
+    func updateTargetFPS(_ fps: Int) async {}
+
+    func stop() async {
+        // Sleep briefly to verify teardown isn't running inside a cancelled task.
+        let cancelledBefore = Task.isCancelled
+        var sleepCancelled = false
+        do { try await Task.sleep(for: .milliseconds(20)) } catch { sleepCancelled = true }
+        let toResume = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            running = false
+            if cancelledBefore || sleepCancelled { sawCancellation = true }
+            stopCount += 1
+            var ready: [CheckedContinuation<Void, Never>] = []
+            stopWaiters.removeAll { target, cont in
+                if stopCount >= target { ready.append(cont); return true }
+                return false
+            }
+            return ready
+        }
+        toResume.forEach { $0.resume() }
+    }
+
+    func waitForStart() async {
+        await withCheckedContinuation { cont in
+            let ready = lock.withLock { () -> Bool in
+                if started { return true }
+                startWaiters.append(cont)
+                return false
+            }
+            if ready { cont.resume() }
+        }
+    }
+
+    func releaseStart() {
+        let waiters = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            startGateReleased = true
+            defer { releaseWaiters.removeAll() }
+            return releaseWaiters
+        }
+        waiters.forEach { $0.resume() }
+    }
+
+    func waitForStop(count: Int = 1) async {
+        await withCheckedContinuation { cont in
+            let ready = lock.withLock { () -> Bool in
+                if stopCount >= count { return true }
+                stopWaiters.append((count, cont))
+                return false
+            }
+            if ready { cont.resume() }
+        }
+    }
 }

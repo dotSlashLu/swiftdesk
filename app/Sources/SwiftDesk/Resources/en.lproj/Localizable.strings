@@ -389,6 +389,7 @@
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings.";
 "This Mac…" = "This Mac…";
 "This setting is managed by your SwiftDesk build." = "This setting is managed by your SwiftDesk build.";
+"Timed out waiting for the remote screen. Please reconnect." = "Timed out waiting for the remote screen. Please reconnect.";
 "Timeout" = "Timeout";
 "TLS fallback" = "TLS fallback";
 "Transport" = "Transport";

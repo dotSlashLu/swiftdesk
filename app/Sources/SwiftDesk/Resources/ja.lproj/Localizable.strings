@@ -389,6 +389,7 @@
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "この Mac は現在未対応の手動承認を使用しています。「セキュリティ」設定でパスワード認証を有効にしてください。";
 "This Mac…" = "この Mac…";
 "This setting is managed by your SwiftDesk build." = "この設定は使用中の SwiftDesk ビルドによって管理されています。";
+"Timed out waiting for the remote screen. Please reconnect." = "リモート画面の待機がタイムアウトしました。再接続してください。";
 "Timeout" = "接続がタイムアウトしました";
 "TLS fallback" = "TLS フォールバック";
 "Transport" = "トランスポート";

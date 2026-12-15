@@ -3,6 +3,25 @@ import XCTest
 
 @MainActor
 final class AdaptiveDisplayFeedbackTests: XCTestCase {
+    func testFirstFrameTimeoutOnlyClosesTheWaitingSession() async throws {
+        let core = CoreClient()
+        core.isPreview = true
+        let first = UUID()
+        core.simulatePreviewSessionConnected(session: first)
+        core.watchFirstFrame(for: first, retryAfter: .milliseconds(1), timeout: .milliseconds(10))
+        let second = UUID()
+        core.simulatePreviewSessionConnected(session: second)
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(core.sessionID, second)
+
+        core.watchFirstFrame(for: second, retryAfter: .milliseconds(1), timeout: .milliseconds(10))
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertNil(core.sessionID)
+        XCTAssertFalse(core.sessionReady)
+        XCTAssertEqual(core.connectionState, "failed")
+        XCTAssertEqual(core.lastError, "Timed out waiting for the remote screen. Please reconnect.")
+    }
+
     func testResizeFailureSurvivesVideoProgressAndStaleRepliesCannotReplaceRetryResult() async throws {
         let core = CoreClient()
         core.isPreview = true

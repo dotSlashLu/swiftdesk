@@ -176,6 +176,7 @@ final class MobileSession: ObservableObject {
     private var bonjourBrowser: BonjourHostBrowser?
     private var activeClient: SwiftDeskClient?
     private var connectTask: Task<Void, Never>?
+    private var firstFrameTask: Task<Void, Never>?
     private var statsTask: Task<Void, Never>?
     private var frameGate: MobileFrameGate?
     private var framesInSecond = 0
@@ -349,6 +350,10 @@ final class MobileSession: ObservableObject {
 
         let gate = MobileFrameGate { [weak self] frame in
             guard let self, self.generation == sessionGen, self.showsDesktop else { return }
+            if self.firstFrameTask != nil {
+                self.firstFrameTask?.cancel()
+                self.firstFrameTask = nil
+            }
             self.framesInSecond += 1
             self.latestFrame = frame
             if self.phase == .awaitingFrame || self.phase == .reconnecting {
@@ -474,6 +479,7 @@ final class MobileSession: ObservableObject {
                 self.applyDisplayList(info.displays, box: layoutBox)
                 self.phase = .awaitingFrame
                 self.recordDiagnostic("connected host=\(info.hostName) quic+hevc displays=\(info.displays.count)")
+                self.watchFirstFrame(generation: sessionGen, client: client)
                 self.startStatsLoop(generation: sessionGen, client: client)
             } catch {
                 guard self.generation == sessionGen else { return }
@@ -481,6 +487,55 @@ final class MobileSession: ObservableObject {
             }
         }
     }
+
+    // Keep the first-frame deadline independent of ping and keyframe writes, which can hang
+    // while a relay connection is still alive but no picture is arriving.
+    func watchFirstFrame(generation sessionGen: UUID, client: SwiftDeskClient?,
+                         retryAfter: Duration = .seconds(3),
+                         timeout: Duration = .seconds(20)) {
+        firstFrameTask?.cancel()
+        guard phase == .awaitingFrame else { return }
+        firstFrameTask = Task { @MainActor [weak self] in
+            let clock = ContinuousClock()
+            let start = clock.now
+            for delay in [retryAfter, retryAfter * 3, timeout] {
+                do { try await clock.sleep(until: start + min(delay, timeout)) }
+                catch { return }
+                guard let self, !Task.isCancelled, self.generation == sessionGen,
+                      self.phase == .awaitingFrame else { return }
+                if delay >= timeout || clock.now >= start + timeout {
+                    self.recordDiagnostic("timed out waiting for first decoded video frame")
+                    // Terminate cleanly instead of routing through handleConnectionError, which
+                    // would auto-reconnect in place whenever showsDesktop && resumeContext != nil.
+                    self.close()
+                    self.phase = .failed("Timed out waiting for the remote screen. Please reconnect.")
+                    return
+                }
+                if let client {
+                    Task { try? await client.requestKeyframe() }
+                }
+            }
+        }
+    }
+
+    #if DEBUG
+    func simulateAwaitingFrameForTesting(generation sessionGen: UUID) {
+        firstFrameTask?.cancel()
+        firstFrameTask = nil
+        generation = sessionGen
+        resumeContext = ResumeContext(
+            address: "127.0.0.1",
+            password: "",
+            clientID: "test-client",
+            server: MobileServerConfig(),
+            forceRelay: false,
+            fps: 60,
+            quality: .balanced,
+            audioEnabled: false
+        )
+        phase = .awaitingFrame
+    }
+    #endif
 
     private func startStatsLoop(generation sessionGen: UUID, client: SwiftDeskClient) {
         statsTask?.cancel()
@@ -501,6 +556,8 @@ final class MobileSession: ObservableObject {
         generation = UUID()
         connectTask?.cancel()
         connectTask = nil
+        firstFrameTask?.cancel()
+        firstFrameTask = nil
         statsTask?.cancel()
         statsTask = nil
         audioPlayer.stop()

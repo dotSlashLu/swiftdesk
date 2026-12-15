@@ -285,6 +285,7 @@ final class CoreClient: ObservableObject {
     private var mockLoopbackHost: SwiftDeskHost?
     private let audioPlayer = MacAudioPlayer()
     private var statsTask: Task<Void, Never>?
+    private var firstFrameTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
 
     private var temporaryPassword: String
@@ -1018,6 +1019,7 @@ final class CoreClient: ObservableObject {
                     }
                 }
                 self.onConnected?()
+                self.watchFirstFrame(for: newSessionID)
                 self.startStatsLoop(for: newSessionID, client: client)
             } catch let authErr as AuthHandshakeError {
                 guard self.sessionID == newSessionID else { return }
@@ -1079,6 +1081,8 @@ final class CoreClient: ObservableObject {
     }
 
     private func clearSession() {
+        firstFrameTask?.cancel()
+        firstFrameTask = nil
         upload?.cancel()
         upload = nil
         uploadPaths = []
@@ -1322,8 +1326,40 @@ final class CoreClient: ObservableObject {
 
     // MARK: - Private Helpers
 
+    // Keep this deadline independent of ping and keyframe writes. Both can hang
+    // while a relay connection is still alive but no picture is arriving.
+    func watchFirstFrame(for id: UUID, retryAfter: Duration = .seconds(3),
+                         timeout: Duration = .seconds(20)) {
+        firstFrameTask?.cancel()
+        guard lastFrameSize == .zero else { return }
+        firstFrameTask = Task { [weak self] in
+            let clock = ContinuousClock()
+            let start = clock.now
+            for delay in [retryAfter, retryAfter * 3, timeout] {
+                do { try await clock.sleep(until: start + min(delay, timeout)) }
+                catch { return }
+                guard let self, !Task.isCancelled, self.sessionID == id,
+                      self.lastFrameSize == .zero else { return }
+                if delay >= timeout || clock.now >= start + timeout {
+                    self.log("Timed out waiting for first decoded video frame")
+                    self.closeSession()
+                    self.connectionState = "failed"
+                    self.lastError = "Timed out waiting for the remote screen. Please reconnect."
+                    return
+                }
+                if let client = self.activeClient {
+                    Task { try? await client.requestKeyframe() }
+                }
+            }
+        }
+    }
+
     private func handleDecodedFrame(_ decoded: DecodedVideoFrame, session: UUID) {
         guard sessionID == session else { return }
+        if firstFrameTask != nil {
+            firstFrameTask?.cancel()
+            firstFrameTask = nil
+        }
         frameSequence &+= 1
         framesInSecond += 1
         lastFrameSize = CGSize(width: decoded.width, height: decoded.height)

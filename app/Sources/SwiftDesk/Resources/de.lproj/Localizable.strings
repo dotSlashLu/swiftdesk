@@ -389,6 +389,7 @@
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "Dieser Mac nutzt die noch nicht verfügbare manuelle Freigabe. Aktiviere den Passwortzugriff in den Sicherheitseinstellungen.";
 "This Mac…" = "Dieser Mac …";
 "This setting is managed by your SwiftDesk build." = "Deine SwiftDesk-Version verwaltet diese Einstellung.";
+"Timed out waiting for the remote screen. Please reconnect." = "Zeitüberschreitung beim Warten auf den entfernten Bildschirm. Bitte erneut verbinden.";
 "Timeout" = "Zeitüberschreitung";
 "TLS fallback" = "TLS-Fallback";
 "Transport" = "Transport";

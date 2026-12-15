@@ -21,6 +21,9 @@ public struct SwiftDeskHostConfiguration: @unchecked Sendable {
     public var frameSource: HostFrameSource
     public var onInputEvent: (@Sendable (RemoteInputEvent) -> Void)?
     public var onClipboard: (@Sendable (ClipboardPayload) -> Void)?
+    #if DEBUG
+    var onVideoEncoderCreated: (@Sendable (HardwareVideoEncoder) -> Void)? = nil
+    #endif
 
     public init(
         files: FileTransferHandlers? = nil,
@@ -243,6 +246,8 @@ private final class ActivePeerSession: @unchecked Sendable {
     private var tasks: [Task<Void, Never>] = []
     private var isAuthenticated = false
     private var stopped = false
+    private var hostStopping = false
+    private var stopTask: Task<Void, Never>?
 
     init(
         id: UUID,
@@ -264,8 +269,9 @@ private final class ActivePeerSession: @unchecked Sendable {
     }
 
     func stop(hostStopping: Bool = false) async {
-        let snapshot = lock.withLock { () -> ([Task<Void, Never>], HardwareVideoEncoder?, Bool)? in
-            if stopped { return nil }
+        let task = lock.withLock { () -> Task<Void, Never>? in
+            if hostStopping { self.hostStopping = true }
+            if stopped { return stopTask }
             stopped = true
             let wasAuthed = isAuthenticated
             let running = tasks
@@ -273,40 +279,76 @@ private final class ActivePeerSession: @unchecked Sendable {
             let enc = videoEncoder
             videoEncoder = nil
             audioEncoder = nil
-            return (running, enc, wasAuthed)
-        }
-        guard let (running, enc, wasAuthenticated) = snapshot else { return }
-
-        videoQueue.finish()
-        audioQueue.finish()
-        #if os(macOS)
-        let curMon = lock.withLock { () -> CursorMonitor? in
-            let m = cursorMonitor
-            cursorMonitor = nil
-            return m
-        }
-        curMon?.stop()
-        #endif
-        lock.withLock { filePipe }?.close()
-        displayRequests.continuation.finish()
-        enc?.invalidate()
-        tunnel.close()
-        for t in running { t.cancel() }
-        let worker = lock.withLock { displayWorker }
-        worker?.cancel()
-        await worker?.value
-        let isLastSession = onFinished(id)
-        if isLastSession {
-            await config.frameSource.stop()
-            #if os(macOS)
-            if !hostStopping, wasAuthenticated, config.lockScreenOnDisconnect, config.frameSource is ScreenCaptureEngine {
-                try? await Task.sleep(nanoseconds: 200_000_000)
-                // Re-check right before locking in case the user reconnected immediately.
-                if onFinished(id) {
-                    ScreenCaptureEngine.lockScreen()
+            // Run teardown in an uncancelled task so cancelling `running` never aborts
+            // display restoration or screen-lock delays when stop() is called from a session task.
+            let cleanup = Task<Void, Never> { [self] in
+                defer { lock.withLock { self.stopTask = nil } }
+                videoQueue.finish()
+                audioQueue.finish()
+                #if os(macOS)
+                let curMon = lock.withLock { () -> CursorMonitor? in
+                    let m = cursorMonitor
+                    cursorMonitor = nil
+                    return m
+                }
+                curMon?.stop()
+                #endif
+                lock.withLock { filePipe }?.close()
+                displayRequests.continuation.finish()
+                enc?.invalidate()
+                tunnel.close()
+                for t in running { t.cancel() }
+                let worker = lock.withLock { displayWorker }
+                worker?.cancel()
+                await worker?.value
+                let isLastSession = onFinished(id)
+                if isLastSession {
+                    await config.frameSource.stop()
+                    #if os(macOS)
+                    if !lock.withLock({ self.hostStopping }), wasAuthed, config.lockScreenOnDisconnect,
+                       config.frameSource is ScreenCaptureEngine {
+                        try? await Task.sleep(nanoseconds: 200_000_000)
+                        // Re-check right before locking in case the user reconnected immediately.
+                        if !lock.withLock({ self.hostStopping }), onFinished(id) {
+                            ScreenCaptureEngine.lockScreen()
+                        }
+                    }
+                    #endif
                 }
             }
-            #endif
+            stopTask = cleanup
+            return cleanup
+        }
+        await task?.value
+    }
+
+    /// Best-effort disconnect notice bounded by `timeout` so a wedged tunnel cannot block `stop()`.
+    /// `tunnel.send` ignores Task cancellation until `tunnel.close()`, so avoid `withTaskGroup`
+    /// (which waits for all child tasks to exit before returning).
+    private func sendDisconnectBriefly(_ reason: String, timeout: Duration = .seconds(1)) async {
+        final class OnceResume: @unchecked Sendable {
+            private let lock = NSLock()
+            private var cont: CheckedContinuation<Void, Never>?
+            init(_ cont: CheckedContinuation<Void, Never>) { self.cont = cont }
+            func resume() {
+                let c = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+                    defer { cont = nil }
+                    return cont
+                }
+                c?.resume()
+            }
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            let once = OnceResume(cont)
+            let timer = Task<Void, Never> {
+                try? await Task.sleep(for: timeout)
+                once.resume()
+            }
+            Task<Void, Never> { [weak self] in
+                try? await self?.sendControl(.disconnect(reason: reason))
+                timer.cancel()
+                once.resume()
+            }
         }
     }
 
@@ -384,6 +426,7 @@ private final class ActivePeerSession: @unchecked Sendable {
 
             // Step 3: Start media capture + sender pumps
             await startMediaPipeline(preferences: prefs, displays: displays)
+            guard !lock.withLock({ stopped }) else { return }
 
             #if os(macOS)
             if config.frameSource is ScreenCaptureEngine {
@@ -530,20 +573,34 @@ private final class ActivePeerSession: @unchecked Sendable {
                     self.rate.recordDrop()
                 }
             }
+            #if DEBUG
+            config.onVideoEncoderCreated?(encoder)
+            #endif
             let aEncoder = preferences.audioEnabled ? (try? AudioToolboxEncoder()) : nil
 
-            lock.withLock {
+            let alreadyStopped = lock.withLock { () -> Bool in
+                if stopped { return true }
                 self.videoEncoder = encoder
                 self.audioEncoder = aEncoder
+                return false
+            }
+            if alreadyStopped {
+                encoder.invalidate()
+                return
             }
 
             try await config.frameSource.start(
                 displayID: initial?.id,
                 targetFPS: fps,
                 audioEnabled: preferences.audioEnabled,
-                onVideoFrame: { [weak self] pixelBuffer, pts, _ in
-                    guard let self else { return }
-                    try? self.lock.withLock { self.videoEncoder }?.encode(pixelBuffer: pixelBuffer, presentationTime: pts)
+                onVideoFrame: { [weak self, weak encoder] pixelBuffer, pts, _ in
+                    encoder?.submit(pixelBuffer: pixelBuffer, presentationTime: pts) { [weak self] error in
+                        Task { [weak self] in
+                            guard let self else { return }
+                            await self.sendDisconnectBriefly("Host video error: \(error.localizedDescription)")
+                            await self.stop()
+                        }
+                    }
                 },
                 onAudioPCM: { [weak self] pcm, ptsMicros in
                     guard let self else { return }
@@ -553,6 +610,14 @@ private final class ActivePeerSession: @unchecked Sendable {
                     }
                 }
             )
+            if lock.withLock({ stopped }) {
+                encoder.invalidate()
+                if onFinished(id) {
+                    // Run in an uncancelled task since `runSession` was already cancelled by `stop()`.
+                    await Task<Void, Never> { await config.frameSource.stop() }.value
+                }
+                return
+            }
             let requests = displayRequests
             let source = config.frameSource
             #if os(macOS)
@@ -573,11 +638,20 @@ private final class ActivePeerSession: @unchecked Sendable {
                 await feedback.monitor(encoder: encoder, updateFPS: { fps in
                     requests.continuation.yield(.updateFPS(fps: fps))
                 }) { [weak self] message in
+                    if encoder.isStalled {
+                        if let self {
+                            await self.sendDisconnectBriefly("Host video error: \(VideoCodecError.encodingTimedOut.localizedDescription)")
+                            await self.stop()
+                        }
+                        throw VideoCodecError.encodingTimedOut
+                    }
                     try await self?.sendControl(message)
                 }
             })
         } catch {
-            try? await sendControl(.disconnect(reason: "Host capture error: \(error.localizedDescription)"))
+            if !lock.withLock({ stopped }) {
+                await sendDisconnectBriefly("Host capture error: \(error.localizedDescription)")
+            }
             await stop()
         }
     }
