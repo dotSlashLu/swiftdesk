@@ -61,7 +61,8 @@ struct HomeView: View {
                         switch page {
                         case .connect:
                             WorkspaceHeading(title: l10n("A little closer to every Mac."),
-                                             subtitle: l10n("Find the device ID under Share This Mac on the remote device."))
+                                             subtitle: l10n("Find the device ID under Share This Mac on the remote device."),
+                                             sketch: .connect)
                             connectionCard
                             if !core.discoveredHosts.isEmpty {
                                 DeskCard {
@@ -89,18 +90,21 @@ struct HomeView: View {
                         case .host:
                             if hostingPaused {
                                 WorkspaceHeading(eyebrow: l10n("Share This Mac"), title: l10n("Sharing is paused."),
-                                                 subtitle: l10n("Turn on incoming connections when you want another Mac or iPad to connect to this Mac."))
+                                                 subtitle: l10n("Turn on incoming connections when you want another Mac or iPad to connect to this Mac."),
+                                                 sketch: .share)
                                 pausedHostingCard
                                 pausedPermissionsDisclosure
                             } else if hostReady {
                                 WorkspaceHeading(eyebrow: l10n("Share This Mac"), title: l10n("Share on your terms."),
-                                                 subtitle: l10n("This Mac is ready. Share your ID and password with someone you trust."))
+                                                 subtitle: l10n("This Mac is ready. Share your ID and password with someone you trust."),
+                                                 sketch: .share)
                                 hostIdentity
                                 accessOptionsCard
                                 readyPermissionsCard
                             } else {
                                 WorkspaceHeading(eyebrow: l10n("Share This Mac"), title: l10n("Finish setup to share this Mac."),
-                                                 subtitle: l10n("Grant Screen Recording and control access below, then share your ID and password."))
+                                                 subtitle: l10n("Grant Screen Recording and control access below, then share your ID and password."),
+                                                 sketch: .share)
                                 HostSetupView(mode: .guided)
                                 hostIdentity
                                 accessOptionsCard
