@@ -118,6 +118,7 @@
 "Couldn’t fit the remote screen" = "Couldn’t fit the remote screen";
 "Couldn’t load network settings." = "Couldn’t load network settings.";
 "Couldn’t restart the host service. %@" = "Couldn’t restart the host service. %@";
+"Couldn’t update the login item. %@" = "Couldn’t update the login item. %@";
 "Data Saver" = "Data Saver";
 "Default" = "Default";
 "Default (%@)" = "Default (%@)";
@@ -250,6 +251,7 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording).";
 "Open Settings…" = "Open Settings…";
 "Open Share This Mac anytime if you want another device to connect here." = "Open Share This Mac anytime if you want another device to connect here.";
+"Open SwiftDesk at login" = "Open SwiftDesk at login";
 "Open SwiftDesk on the unlocked Mac to set up keyboard access." = "Open SwiftDesk on the unlocked Mac to set up keyboard access.";
 "Open SwiftDesk Settings" = "Open SwiftDesk Settings";
 "Open System Settings → Privacy & Security to manage this permission." = "Open System Settings → Privacy & Security to manage this permission.";
@@ -352,6 +354,7 @@
 "Star a saved Mac to keep it close." = "Star a saved Mac to keep it close.";
 "Start with Screen Recording below. You can enable remote control separately." = "Start with Screen Recording below. You can enable remote control separately.";
 "Starting SwiftDesk…" = "Starting SwiftDesk…";
+"Startup" = "Startup";
 "Status" = "Status";
 "Stopped" = "Stopped";
 "SwiftDesk core did not start" = "SwiftDesk core did not start";

@@ -1,4 +1,5 @@
 import AppKit
+import ServiceManagement
 import SwiftUI
 
 private let settingsLabelWidth: CGFloat = 152
@@ -273,6 +274,10 @@ struct SettingsView: View {
                 .labelsHidden()
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.vertical, 4)
+            }
+
+            SettingsCard(l10n("Startup")) {
+                LaunchAtLoginToggle(service: previewTab == nil ? .mainApp : nil)
             }
 
             SettingsCard(l10n("Adaptive Resolution")) {
@@ -659,6 +664,63 @@ struct SettingsView: View {
 }
 
 // MARK: - Components
+
+private struct LaunchAtLoginToggle: View {
+    let service: SMAppService?
+    @Environment(\.l10n) private var l10n
+    @State private var status: SMAppService.Status = .notRegistered
+    @State private var errorMessage: String?
+
+    var body: some View {
+        SettingsToggle(l10n("Open SwiftDesk at login"), isOn: Binding(
+            get: { status == .enabled },
+            set: setEnabled
+        ))
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .onAppear(perform: refresh)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+
+        if status == .requiresApproval {
+            Button(l10n("Manage in System Settings…"), action: SMAppService.openSystemSettingsLoginItems)
+                .buttonStyle(.link)
+                .font(DeskStyle.detail)
+                .padding(.top, 6)
+        } else if let errorMessage {
+            Text(l10n("Couldn’t update the login item. %@", errorMessage))
+                .font(DeskStyle.detail)
+                .foregroundStyle(.orange)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.top, 6)
+        }
+    }
+
+    private func refresh() {
+        status = service?.status ?? .notRegistered
+        errorMessage = nil
+    }
+
+    private func setEnabled(_ enabled: Bool) {
+        guard let service else { return }
+        refresh()
+        guard enabled != (status == .enabled) else { return }
+        if status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            return
+        }
+        do {
+            if enabled {
+                try service.register()
+            } else {
+                try service.unregister()
+            }
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+        status = service.status
+    }
+}
 
 private struct SettingsCard<Content: View>: View {
     let title: String

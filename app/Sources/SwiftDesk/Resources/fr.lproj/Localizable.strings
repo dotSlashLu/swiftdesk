@@ -118,6 +118,7 @@
 "Couldn’t fit the remote screen" = "Impossible d’ajuster l’écran distant";
 "Couldn’t load network settings." = "Impossible de charger les réglages réseau.";
 "Couldn’t restart the host service. %@" = "Impossible de redémarrer le service hôte. %@";
+"Couldn’t update the login item. %@" = "Impossible de mettre à jour l’élément d’ouverture. %@";
 "Data Saver" = "Économie de données";
 "Default" = "Par défaut";
 "Default (%@)" = "Par défaut (%@)";
@@ -250,6 +251,7 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "Ouvrez « Confidentialité et sécurité » → « Enregistrement de l’écran » ou « Enregistrement de l’écran et de l’audio système ».";
 "Open Settings…" = "Ouvrir les réglages…";
 "Open Share This Mac anytime if you want another device to connect here." = "Ouvrez « Partager ce Mac » à tout moment si vous souhaitez qu’un autre appareil se connecte ici.";
+"Open SwiftDesk at login" = "Ouvrir SwiftDesk à l’ouverture de session";
 "Open SwiftDesk on the unlocked Mac to set up keyboard access." = "Ouvrez SwiftDesk sur le Mac déverrouillé pour configurer l’accès au clavier.";
 "Open SwiftDesk Settings" = "Ouvrir les réglages de SwiftDesk";
 "Open System Settings → Privacy & Security to manage this permission." = "Ouvrez « Réglages Système » → « Confidentialité et sécurité » pour gérer cette autorisation.";
@@ -352,6 +354,7 @@
 "Star a saved Mac to keep it close." = "Ajoutez un Mac enregistré aux favoris pour le retrouver rapidement.";
 "Start with Screen Recording below. You can enable remote control separately." = "Commencez par autoriser l’enregistrement de l’écran ci-dessous. Le contrôle à distance s’active séparément.";
 "Starting SwiftDesk…" = "Démarrage de SwiftDesk…";
+"Startup" = "Démarrage";
 "Status" = "État";
 "Stopped" = "Arrêté";
 "SwiftDesk core did not start" = "Le service de connexion SwiftDesk n’a pas démarré";

@@ -118,6 +118,7 @@
 "Couldn’t fit the remote screen" = "無法調整遠端螢幕大小";
 "Couldn’t load network settings." = "無法讀取網路設定。";
 "Couldn’t restart the host service. %@" = "無法重新啟動主機服務。%@";
+"Couldn’t update the login item. %@" = "無法更新登入項目。%@";
 "Data Saver" = "節省流量";
 "Default" = "預設";
 "Default (%@)" = "預設（%@）";
@@ -250,6 +251,7 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "開啟「隱私權與安全性 → 螢幕錄製」（或「螢幕與系統音訊錄製」）。";
 "Open Settings…" = "開啟設定…";
 "Open Share This Mac anytime if you want another device to connect here." = "如果想讓其他裝置連線至此，隨時開啟「共享這部 Mac」即可啟用。";
+"Open SwiftDesk at login" = "登入 Mac 時自動開啟 SwiftDesk";
 "Open SwiftDesk on the unlocked Mac to set up keyboard access." = "請在 Mac 解鎖後開啟 SwiftDesk，以設定鍵盤權限。";
 "Open SwiftDesk Settings" = "開啟 SwiftDesk 設定";
 "Open System Settings → Privacy & Security to manage this permission." = "開啟「系統設定 → 隱私權與安全性」來管理此權限。";
@@ -352,6 +354,7 @@
 "Star a saved Mac to keep it close." = "為已儲存的 Mac 加上星號，即可加入喜好項目。";
 "Start with Screen Recording below. You can enable remote control separately." = "先在下方啟用螢幕錄製。你可以另外啟用遠端控制。";
 "Starting SwiftDesk…" = "正在啟動 SwiftDesk…";
+"Startup" = "開機啟動";
 "Status" = "狀態";
 "Stopped" = "已停止";
 "SwiftDesk core did not start" = "SwiftDesk 連線服務未啟動";

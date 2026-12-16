@@ -118,6 +118,7 @@
 "Couldn’t fit the remote screen" = "リモート画面をウインドウに合わせられませんでした";
 "Couldn’t load network settings." = "ネットワーク設定を読み込めませんでした。";
 "Couldn’t restart the host service. %@" = "ホストサービスを再起動できませんでした。%@";
+"Couldn’t update the login item. %@" = "ログイン項目を更新できませんでした。%@";
 "Data Saver" = "データ節約";
 "Default" = "デフォルト";
 "Default (%@)" = "デフォルト（%@）";
@@ -250,6 +251,7 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "「プライバシーとセキュリティ」から「画面収録」または「画面とシステムオーディオの収録」を開きます。";
 "Open Settings…" = "設定を開く…";
 "Open Share This Mac anytime if you want another device to connect here." = "他のデバイスからこの Mac に接続したいときは、いつでも「この Mac を共有」から有効にできます。";
+"Open SwiftDesk at login" = "ログイン時に SwiftDesk を自動的に開く";
 "Open SwiftDesk on the unlocked Mac to set up keyboard access." = "Mac のロックを解除して SwiftDesk を開き、キーボード操作を設定してください。";
 "Open SwiftDesk Settings" = "SwiftDesk の設定を開く";
 "Open System Settings → Privacy & Security to manage this permission." = "この権限を管理するには、「システム設定」→「プライバシーとセキュリティ」を開いてください。";
@@ -352,6 +354,7 @@
 "Star a saved Mac to keep it close." = "保存済みの Mac に星を付けて、すばやくアクセスできます。";
 "Start with Screen Recording below. You can enable remote control separately." = "まず下の「画面収録」を許可してください。リモート操作は別途許可できます。";
 "Starting SwiftDesk…" = "SwiftDesk を起動中…";
+"Startup" = "起動";
 "Status" = "状態";
 "Stopped" = "停止中";
 "SwiftDesk core did not start" = "SwiftDesk の接続サービスが起動しませんでした";
