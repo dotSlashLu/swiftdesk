@@ -1,4 +1,4 @@
-SwiftDesk 是一个完全独立自研（Clean-Room，Apache-2.0）的 Apple 原生远程桌面工具，专为 macOS 被控端与 macOS / iOS / iPadOS 控制端打造。
+ScreenSwoop（随屏）是一个完全独立自研（Clean-Room，Apache-2.0）的 Apple 原生远程桌面工具，专为 macOS 被控端与 macOS / iOS / iPadOS 控制端打造。
 
 架构与原则：
 - 核心引擎：`Packages/SwiftDeskKit`（纯 Swift，基于 Apple 原生 `Network.framework` QUIC、`CryptoKit`、`ScreenCaptureKit`、`VideoToolbox`、`AudioToolbox`、`Metal`、`CGVirtualDisplay`），零第三方运行时依赖，完全兼容 iOS/iPadOS App Store 上架。

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""End-to-end local test for the SwiftDesk core.
+"""End-to-end local test for the ScreenSwoop core.
 
 The host and the controller are the same core process: the script asks the core's
 own RPC socket to connect to 127.0.0.1. A test-only loopback login (enabled with
@@ -9,7 +9,7 @@ second machine.
 
 Run with:
     launchctl setenv SWIFTDESK_TEST 1
-    # restart SwiftDesk.app so the core inherits the variable
+    # restart ScreenSwoop.app so the core inherits the variable
     scripts/test-local-session.py
     launchctl unsetenv SWIFTDESK_TEST
 """

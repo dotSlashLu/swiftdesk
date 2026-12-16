@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds SwiftDesk.app or packages it in a signed disk image.
+# Builds ScreenSwoop.app or packages it in a signed disk image.
 #
 #   scripts/build-app.sh [debug|release] [--dmg|--notarize]
 set -euo pipefail
@@ -9,7 +9,7 @@ PROFILE="${1:-debug}"
 MODE="${2:-}"
 BUILD_DIR="$ROOT/build"
 APP_RESOURCES="$ROOT/app/Sources/SwiftDesk/Resources"
-BUNDLE_ID="com.swiftdesk.app"
+BUNDLE_ID="xyz.pan1c.remote"
 VERSION="0.1.0"
 BUILD_NUMBER="$(date +%Y%m%d.%H%M)"
 
@@ -55,21 +55,21 @@ fi
 
 if [[ -n "$MODE" ]]; then
   mkdir -p "$BUILD_DIR"
-  STAGING_DIR="$(mktemp -d "$BUILD_DIR/.swiftdesk-dmg.XXXXXX")"
+  STAGING_DIR="$(mktemp -d "$BUILD_DIR/.screenswoop-dmg.XXXXXX")"
   trap 'rm -rf "$STAGING_DIR"' EXIT
-  APP="$STAGING_DIR/volume/SwiftDesk.app"
+  APP="$STAGING_DIR/volume/ScreenSwoop.app"
 else
-  APP="$BUILD_DIR/SwiftDesk.app"
+  APP="$BUILD_DIR/ScreenSwoop.app"
 fi
 
-echo "==> building SwiftDesk ($PROFILE)"
+echo "==> building ScreenSwoop ($PROFILE)"
 swift build --package-path "$ROOT/app" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
-SWIFT_BIN="$(swift build --package-path "$ROOT/app" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/SwiftDesk"
+SWIFT_BIN="$(swift build --package-path "$ROOT/app" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/ScreenSwoop"
 
 echo "==> assembling $APP"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$SWIFT_BIN" "$APP/Contents/MacOS/SwiftDesk"
+cp "$SWIFT_BIN" "$APP/Contents/MacOS/ScreenSwoop"
 cp "$ROOT/LICENSE" "$APP/Contents/Resources/LICENSE"
 cp "$APP_RESOURCES/AppIcon.icns" "$APP_RESOURCES/BrandMark.pdf" "$APP_RESOURCES/MenuBarIcon.pdf" \
    "$APP/Contents/Resources/"
@@ -80,11 +80,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>SwiftDesk</string>
-  <key>CFBundleDisplayName</key><string>SwiftDesk</string>
+  <key>CFBundleName</key><string>ScreenSwoop</string>
+  <key>CFBundleDisplayName</key><string>ScreenSwoop</string>
   <key>CFBundleDevelopmentRegion</key><string>en</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
-  <key>CFBundleExecutable</key><string>SwiftDesk</string>
+  <key>CFBundleExecutable</key><string>ScreenSwoop</string>
   <key>CFBundleIconFile</key><string>AppIcon.icns</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
@@ -92,9 +92,9 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSScreenCaptureUsageDescription</key>
-  <string>SwiftDesk shares this Mac's screen with a remote viewer you authorize.</string>
+  <string>ScreenSwoop shares this Mac's screen with a remote viewer you authorize.</string>
   <key>NSLocalNetworkUsageDescription</key>
-  <string>SwiftDesk discovers and connects to Macs on your local network over QUIC.</string>
+  <string>ScreenSwoop discovers and connects to Macs on your local network over QUIC.</string>
   <key>NSBonjourServices</key>
   <array>
     <string>_swiftdesk._udp</string>
@@ -104,7 +104,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 xattr -cr "$APP" 2>/dev/null || true
-echo "==> signing SwiftDesk.app"
+echo "==> signing ScreenSwoop.app"
 SIGN_FLAGS=()
 VERIFY_FLAGS=()
 if [[ "$MODE" == --notarize ]]; then
@@ -118,16 +118,16 @@ fi
 codesign --verify --deep --strict ${VERIFY_FLAGS[@]+"${VERIFY_FLAGS[@]}"} "$APP"
 
 if [[ -n "$MODE" ]]; then
-  ARCH="$(lipo -archs "$APP/Contents/MacOS/SwiftDesk")"
+  ARCH="$(lipo -archs "$APP/Contents/MacOS/ScreenSwoop")"
   LABEL=signed
   if [[ "$MODE" == --notarize ]]; then
     LABEL=notarized
   fi
-  NAME="SwiftDesk-$VERSION-${ARCH// /-}-$LABEL-$BUILD_NUMBER.dmg"
+  NAME="ScreenSwoop-$VERSION-${ARCH// /-}-$LABEL-$BUILD_NUMBER.dmg"
   IMAGE="$STAGING_DIR/$NAME"
   ln -s /Applications "$STAGING_DIR/volume/Applications"
   echo "==> creating $NAME"
-  hdiutil create -fs HFS+ -format UDZO -volname SwiftDesk -srcfolder "$STAGING_DIR/volume" "$IMAGE"
+  hdiutil create -fs HFS+ -format UDZO -volname ScreenSwoop -srcfolder "$STAGING_DIR/volume" "$IMAGE"
   codesign --sign "$IDENTITY" --identifier "$BUNDLE_ID.dmg" ${SIGN_FLAGS[@]+"${SIGN_FLAGS[@]}"} "$IMAGE"
   codesign --verify --strict ${VERIFY_FLAGS[@]+"${VERIFY_FLAGS[@]}"} "$IMAGE"
   hdiutil verify "$IMAGE"

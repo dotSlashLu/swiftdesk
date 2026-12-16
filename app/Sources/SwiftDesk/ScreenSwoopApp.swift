@@ -154,7 +154,8 @@ final class WindowChromeState: ObservableObject {
 }
 
 @main
-struct SwiftDeskApp: App {
+struct ScreenSwoopApp: App {
+    @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var core = CoreClient.shared
     @StateObject private var windowChrome = WindowChromeState()
@@ -171,7 +172,8 @@ struct SwiftDeskApp: App {
     }
 
     var body: some Scene {
-        Window("SwiftDesk", id: "main") {
+        let name = Localization(language)("ScreenSwoop")
+        Window(name, id: "main") {
             ContentView()
                 .environmentObject(core)
                 .environmentObject(hosts)
@@ -189,7 +191,7 @@ struct SwiftDeskApp: App {
             MenuBarContent(core: core, access: access, appDelegate: appDelegate)
                 .appLocalized()
         } label: {
-            AppIcons.menuBarIcon.accessibilityLabel("SwiftDesk")
+            AppIcons.menuBarIcon.accessibilityLabel(name)
         }
 
         Settings {
@@ -301,7 +303,7 @@ private struct MenuBarContent: View {
             Button(l10n("Disconnect")) { core.closeSession() }
         }
         Divider()
-        Button(l10n("Quit SwiftDesk")) {
+        Button(l10n("Quit ScreenSwoop")) {
             core.shutdownCore()
             NSApplication.shared.terminate(nil)
         }

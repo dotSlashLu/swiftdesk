@@ -1033,7 +1033,7 @@ final class RemoteDesktopController: UIViewController, UIGestureRecognizerDelega
 
         var actions: [UIMenuElement] = []
         if session.supportsAdaptiveDisplay {
-            let hint = session.fitAvailable ? nil : "Update SwiftDesk on the Mac"
+            let hint = session.fitAvailable ? nil : String(localized: "Update ScreenSwoop on the Mac")
             let enabled = session.fitAvailable && input && !layout.locked
             actions.append(UIAction(title: "Fit to Window", subtitle: hint,
                                     image: UIImage(systemName: "arrow.up.left.and.arrow.down.right"),

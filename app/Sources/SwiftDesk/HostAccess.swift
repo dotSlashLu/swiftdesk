@@ -207,7 +207,7 @@ final class HostAccess: ObservableObject {
         guard !busy, !core.isPreview else { return }
         let appURL = Bundle.main.bundleURL
         guard appURL.pathExtension == "app" else {
-            error = "Quit and reopen SwiftDesk, then check permissions again."
+            error = "Quit and reopen ScreenSwoop, then check permissions again."
             return
         }
 
@@ -229,7 +229,7 @@ final class HostAccess: ObservableObject {
             try relaunch.run()
             NSApp.terminate(nil)
         } catch {
-            self.error = "Quit and reopen SwiftDesk, then check permissions again."
+            self.error = "Quit and reopen ScreenSwoop, then check permissions again."
         }
     }
 

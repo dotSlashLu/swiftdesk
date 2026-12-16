@@ -37,11 +37,11 @@ struct WelcomeView: View {
                     BrandMark()
                         .frame(width: 54, height: 54)
                     VStack(spacing: 8) {
-                        Text("SWIFTDESK")
+                        Text(l10n("ScreenSwoop").uppercased())
                             .font(DeskStyle.detail.weight(.semibold))
                             .tracking(1.6)
                             .foregroundStyle(DeskStyle.accent)
-                        Text(l10n("How will you use SwiftDesk on this Mac?"))
+                        Text(l10n("How will you use ScreenSwoop on this Mac?"))
                             .font(.system(size: 28, weight: .semibold, design: .rounded))
                             .multilineTextAlignment(.center)
                             .accessibilityAddTraits(.isHeader)

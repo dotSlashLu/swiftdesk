@@ -1,6 +1,6 @@
-# SwiftDesk
+# ScreenSwoop · 随屏
 
-SwiftDesk is a clean-room, Apple-native remote desktop app for macOS, iPhone, and iPad — built from scratch with **Swift, Metal, VideoToolbox, ScreenCaptureKit, AudioToolbox, CryptoKit, and Network.framework QUIC**, with **zero third-party runtime dependencies** and licensed under **Apache-2.0**.
+ScreenSwoop is a clean-room, Apple-native remote desktop app for macOS, iPhone, and iPad — built from scratch with **Swift, Metal, VideoToolbox, ScreenCaptureKit, AudioToolbox, CryptoKit, and Network.framework QUIC**, with **zero third-party runtime dependencies** and licensed under **Apache-2.0**.
 
 ## Architecture
 
@@ -16,9 +16,9 @@ SwiftDesk is a clean-room, Apple-native remote desktop app for macOS, iPhone, an
 ### macOS
 
 ```sh
-make build                # Release app at build/SwiftDesk.app
+make build                # Release app at build/ScreenSwoop.app
 make build PROFILE=debug  # Debug app
-open build/SwiftDesk.app
+open build/ScreenSwoop.app
 make package              # Signed release DMG in build/
 ```
 
@@ -29,7 +29,7 @@ swift test --package-path Packages/SwiftDeskKit
 swift test --package-path app
 ```
 
-For an instant local smoke test without a second Mac or Screen Recording permission, connect to peer `mock`: SwiftDesk launches an in-process synthetic QUIC loopback host and streams real hardware-encoded HEVC video + AAC-ELD audio through the full Metal pipeline.
+For an instant local smoke test without a second Mac or Screen Recording permission, connect to peer `mock`: ScreenSwoop launches an in-process synthetic QUIC loopback host and streams real hardware-encoded HEVC video + AAC-ELD audio through the full Metal pipeline.
 
 #### macOS distribution outside the App Store
 
@@ -40,7 +40,7 @@ xcrun notarytool store-credentials SwiftDesk
 make notarize
 ```
 
-`make notarize` signs SwiftDesk with the hardened runtime and a secure timestamp, submits the signed DMG to Apple, and writes `build/SwiftDesk-*-notarized-*.dmg` after attaching and validating the ticket. Use `NOTARY_PROFILE` to select a different Keychain profile and `CODESIGN_IDENTITY` to select a signing identity when several are available.
+`make notarize` signs ScreenSwoop with the hardened runtime and a secure timestamp, submits the signed DMG to Apple, and writes `build/ScreenSwoop-*-notarized-*.dmg` after attaching and validating the ticket. Use `NOTARY_PROFILE` to select a different Keychain profile and `CODESIGN_IDENTITY` to select a signing identity when several are available.
 
 ### iOS & iPadOS
 
@@ -53,7 +53,7 @@ bash mobile/build-app.sh iphoneos
 
 - **Local Network (Bonjour)**: Off by default. Enable local network discovery on both devices to find nearby Macs and connect over QUIC.
 - **Direct IP / Tailscale / VPN**: Enter a Mac's IP address, hostname, or MagicDNS name (default UDP QUIC port `24800`, or `host:port`).
-- **[SwiftDesk Relay](relay/README.md)**: Configure the same server and access token on both devices, then connect using the Mac’s device ID. Use WSS for internet connections.
+- **[ScreenSwoop Relay](relay/README.md)**: Configure the same server and access token on both devices, then connect using the Mac’s device ID. Use WSS for internet connections.
 
 ## Session controls
 

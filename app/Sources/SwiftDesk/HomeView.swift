@@ -169,7 +169,7 @@ struct HomeView: View {
                 BrandMark()
                     .frame(width: 38, height: 38)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("SwiftDesk").font(.system(size: 17, weight: .semibold, design: .rounded))
+                    Text(l10n("ScreenSwoop")).font(.system(size: 17, weight: .semibold, design: .rounded))
                     Text(l10n("Your Macs, connected"))
                         .font(DeskStyle.detail).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -204,7 +204,7 @@ struct HomeView: View {
                     .font(DeskStyle.detail).foregroundStyle(.secondary)
                 Spacer(minLength: 0)
                 Button { openSettings() } label: { Image(systemName: "gearshape").font(.system(size: 13)) }
-                    .buttonStyle(.plain).help(l10n("Open SwiftDesk Settings")).accessibilityLabel(l10n("Settings"))
+                    .buttonStyle(.plain).help(l10n("Open ScreenSwoop Settings")).accessibilityLabel(l10n("Settings"))
             }
             .padding(18)
         }
@@ -307,7 +307,7 @@ struct HomeView: View {
                     .font(DeskStyle.detail).foregroundStyle(core.passwordRequested ? Color.secondary : Color.orange)
                 } else if !core.connected {
                     HStack {
-                        Text(l10n("Starting SwiftDesk…"))
+                        Text(l10n("Starting ScreenSwoop…"))
                             .font(DeskStyle.detail).foregroundStyle(.secondary)
                         Spacer()
                         Button(l10n("Reconnect")) { core.connect() }

@@ -4,7 +4,7 @@ import Security
 /// Stores a remembered connection password alongside the verified host identity
 /// so reconnects to reassigned network addresses never replay credentials to a different Mac.
 struct ConnectionCredential: Codable, Equatable {
-    static let defaultService = "com.swiftdesk.app.connection"
+    static let defaultService = "xyz.pan1c.remote.connection"
 
     let password: String
     let hostDeviceID: String
@@ -44,7 +44,7 @@ struct ConnectionCredential: Codable, Equatable {
         let data = try JSONEncoder().encode(self)
         let attributes: [String: Any] = [
             kSecValueData as String: data,
-            kSecAttrLabel as String: "SwiftDesk (\(account))",
+            kSecAttrLabel as String: "ScreenSwoop (\(account))",
             kSecAttrAccessible as String: kSecAttrAccessibleWhenUnlockedThisDeviceOnly
         ]
         let item = query.merging(attributes) { _, value in value }

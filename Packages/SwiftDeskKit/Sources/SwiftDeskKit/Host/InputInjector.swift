@@ -48,7 +48,7 @@ public final class InputInjector: @unchecked Sendable {
         }
         if shouldWake {
             var assertionID: IOPMAssertionID = 0
-            IOPMAssertionDeclareUserActivity("SwiftDesk remote input" as CFString, kIOPMUserActiveLocal, &assertionID)
+            IOPMAssertionDeclareUserActivity("ScreenSwoop remote input" as CFString, kIOPMUserActiveLocal, &assertionID)
         }
 
         var bounds = CGDisplayBounds(displayID)

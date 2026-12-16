@@ -141,8 +141,8 @@
 "Enable remote audio by default" = "預設開啟遠端音訊";
 "Enable remote audio for this session" = "為本次連線開啟遠端音訊";
 "Enable Sharing" = "開啟共享";
-"Enable SwiftDesk. If macOS offers Quit & Reopen, follow that prompt." = "啟用 SwiftDesk。如果 macOS 顯示「結束並重新開啟」的提示，請依照提示操作。";
-"Enable SwiftDesk. macOS may ask you to unlock the settings first." = "啟用 SwiftDesk。macOS 可能會要求先解鎖設定。";
+"Enable ScreenSwoop. If macOS offers Quit & Reopen, follow that prompt." = "啟用隨屏。如果 macOS 顯示「結束並重新開啟」的提示，請依照提示操作。";
+"Enable ScreenSwoop. macOS may ask you to unlock the settings first." = "啟用隨屏。macOS 可能會要求先解鎖設定。";
 "Encryption" = "加密";
 "Enter a UDP port between 1 and 65535." = "請輸入 1 至 65535 之間的 UDP 連接埠。";
 "Enter an ID or address" = "輸入 ID 或位址";
@@ -186,7 +186,7 @@
 "Host service is unavailable" = "主機服務無法使用";
 "Host stopped" = "主機已停止";
 "Hosting paused" = "已暫停接入";
-"How will you use SwiftDesk on this Mac?" = "你打算如何在這部 Mac 上使用 SwiftDesk？";
+"How will you use ScreenSwoop on this Mac?" = "你打算如何在這部 Mac 上使用「隨屏」？";
 "ID %@" = "ID %@";
 "ID does not exist" = "裝置 ID 不存在";
 "ID server" = "ID 伺服器";
@@ -237,7 +237,7 @@
 "No events yet. Connect to a peer to populate this log." = "目前沒有事件。連線至遠端裝置後會產生記錄。";
 "No Mac restart needed for installation" = "安裝無須重新啟動 Mac";
 "No matching Macs" = "沒有符合的 Mac";
-"Not connected to the SwiftDesk core" = "尚未連線至 SwiftDesk 連線服務";
+"Not connected to the ScreenSwoop core" = "尚未連線至隨屏連線服務";
 "Not connected yet" = "尚未連線過";
 "Not installed" = "尚未安裝";
 "Not Now" = "稍後";
@@ -251,9 +251,9 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "開啟「隱私權與安全性 → 螢幕錄製」（或「螢幕與系統音訊錄製」）。";
 "Open Settings…" = "開啟設定…";
 "Open Share This Mac anytime if you want another device to connect here." = "如果想讓其他裝置連線至此，隨時開啟「共享這部 Mac」即可啟用。";
-"Open SwiftDesk at login" = "登入 Mac 時自動開啟 SwiftDesk";
-"Open SwiftDesk on the unlocked Mac to set up keyboard access." = "請在 Mac 解鎖後開啟 SwiftDesk，以設定鍵盤權限。";
-"Open SwiftDesk Settings" = "開啟 SwiftDesk 設定";
+"Open ScreenSwoop at login" = "登入 Mac 時自動開啟隨屏";
+"Open ScreenSwoop on the unlocked Mac to set up keyboard access." = "請在 Mac 解鎖後開啟隨屏，以設定鍵盤權限。";
+"Open ScreenSwoop Settings" = "開啟隨屏設定";
 "Open System Settings → Privacy & Security to manage this permission." = "開啟「系統設定 → 隱私權與安全性」來管理此權限。";
 "OPTIONAL" = "選用";
 "Optional · Off" = "選用 · 關閉";
@@ -278,7 +278,7 @@
 "Protocol" = "通訊協定";
 "Public key" = "公開金鑰";
 "Quick connect" = "快速連線";
-"Quit SwiftDesk" = "結束 SwiftDesk";
+"Quit ScreenSwoop" = "結束隨屏";
 "Ready for remote control" = "可進行遠端控制";
 "Ready for view-only sharing" = "可共享螢幕供檢視";
 "Reconnect" = "重新連線";
@@ -301,7 +301,7 @@
 "Retina HiDPI" = "Retina 高清算繪";
 "Retry" = "再試一次";
 "Return here to verify both app control and keyboard input." = "返回此處檢查 App 控制及鍵盤輸入權限。";
-"Return here. We’ll check whether the running host can share your screen." = "返回此處後，SwiftDesk 會檢查目前的主機能否共享螢幕。";
+"Return here. We’ll check whether the running host can share your screen." = "返回此處後，隨屏會檢查目前的主機能否共享螢幕。";
 "Revert" = "回復";
 "Running" = "執行中";
 "Direct IP only" = "僅直連模式";
@@ -353,12 +353,12 @@
 "Standard" = "標準";
 "Star a saved Mac to keep it close." = "為已儲存的 Mac 加上星號，即可加入喜好項目。";
 "Start with Screen Recording below. You can enable remote control separately." = "先在下方啟用螢幕錄製。你可以另外啟用遠端控制。";
-"Starting SwiftDesk…" = "正在啟動 SwiftDesk…";
+"Starting ScreenSwoop…" = "正在啟動隨屏…";
 "Startup" = "開機啟動";
 "Status" = "狀態";
 "Stopped" = "已停止";
-"SwiftDesk core did not start" = "SwiftDesk 連線服務未啟動";
-"SwiftDesk is disconnected. Open the app again to reconnect." = "SwiftDesk 已中斷連線。請重新開啟 App 以連線。";
+"ScreenSwoop core did not start" = "隨屏連線服務未啟動";
+"ScreenSwoop is disconnected. Open the app again to reconnect." = "隨屏已中斷連線。請重新開啟 App 以連線。";
 "System & App Protection Override" = "系統與 App 保護覆寫";
 "UDP port" = "UDP 連接埠";
 "Temporary only" = "僅臨時密碼";
@@ -368,7 +368,7 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "連線時勾選「記住此 Mac」，即可將連線密碼存入本機鑰匙圈。";
 "The host screen is locked. Unlock it to control apps and move windows." = "主機螢幕已鎖定。解鎖後即可控制 App 和移動視窗。";
 "The host service did not respond. Try again." = "主機服務沒有回應，請再試一次。";
-"The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "主機服務未啟動。請確認 SwiftDesk.app 包含連線服務，再重新連線。";
+"The host service did not start. Check that ScreenSwoop.app includes its connection service, then reconnect." = "主機服務未啟動。請確認 ScreenSwoop.app 包含連線服務，再重新連線。";
 "The password was rejected. Enter the current password from the host." = "密碼不正確。請輸入主機目前顯示的密碼。";
 "This removes the saved Mac and its connection password from your keychain." = "將移除這部已儲存的 Mac，並從本機鑰匙圈中刪除其連線密碼。";
 "The virtual display could not resize" = "無法調整虛擬顯示器大小";
@@ -378,7 +378,7 @@
 "This Mac is ready. Share your ID and password with someone you trust." = "這部 Mac 已準備就緒，可將裝置 ID 與密碼分享給你信任的人。";
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "這部 Mac 使用手動核准，目前尚未支援。請在「安全性」設定中啟用密碼存取。";
 "This Mac…" = "這部 Mac…";
-"This setting is managed by your SwiftDesk build." = "此設定由目前的 SwiftDesk 版本管理。";
+"This setting is managed by your ScreenSwoop build." = "此設定由目前的隨屏版本管理。";
 "Timed out waiting for the remote screen. Please reconnect." = "等待遠端畫面逾時，請重新連線。";
 "Timeout" = "連線逾時";
 "TLS fallback" = "TLS 退回";
@@ -440,12 +440,16 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "目前 ⌃空白鍵、⌘空白鍵 等系統快速鍵仍作用於本機。允許權限後即可轉發至遠端 Mac。";
 "Build" = "建置版本";
-"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "目前的遠端連線將中斷。SwiftDesk 會重新開啟並再次檢查權限。";
-"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "如果已在系統設定中啟用 SwiftDesk，但重新檢查後仍顯示「需要權限」，請結束並重新開啟 SwiftDesk，讓權限生效。";
+"Active remote connections will end. ScreenSwoop will reopen and check permissions again." = "目前的遠端連線將中斷。隨屏會重新開啟並再次檢查權限。";
+"If ScreenSwoop is enabled in System Settings and Check Again still shows Needs access, quit and reopen ScreenSwoop to apply the permission." = "如果已在系統設定中啟用隨屏，但重新檢查後仍顯示「需要權限」，請結束並重新開啟隨屏，讓權限生效。";
 "Quit & Reopen" = "結束並重新開啟";
 "Quit & Reopen…" = "結束並重新開啟…";
-"Quit and reopen SwiftDesk?" = "結束並重新開啟 SwiftDesk？";
-"Quit and reopen SwiftDesk, then check permissions again." = "請結束並重新開啟 SwiftDesk，然後再次檢查權限。";
-"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "選擇 SwiftDesk 以允許控制 App 和傳送輸入事件。如果列表中沒有 SwiftDesk，請點擊 + 加入。";
+"Quit and reopen ScreenSwoop?" = "結束並重新開啟隨屏？";
+"Quit and reopen ScreenSwoop, then check permissions again." = "請結束並重新開啟隨屏，然後再次檢查權限。";
+"Select ScreenSwoop to allow app control and input. If it’s missing, click + to add it." = "選擇隨屏以允許控制 App 和傳送輸入事件。如果列表中沒有隨屏，請點擊 + 加入。";
 "Keyboard and mouse access is missing." = "尚未允許鍵盤和滑鼠輸入。";
 "App control access is missing." = "尚未允許控制 App。";
+"ScreenSwoop" = "隨屏";
+"Optional access token" = "存取權杖（選填）";
+"ScreenSwoop engine is not running." = "隨屏連線服務未執行。";
+"Configure your ScreenSwoop Relay server in Settings → Network to connect by Device ID." = "請先在「設定 → 網路」中設定隨屏中繼伺服器，再透過裝置 ID 連線。";

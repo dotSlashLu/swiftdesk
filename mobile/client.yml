@@ -1,4 +1,4 @@
-name: SwiftDeskMobile
+name: ScreenSwoopMobile
 options:
   deploymentTarget:
     iOS: "17.0"
@@ -10,7 +10,7 @@ settings:
     SWIFT_VERSION: "5.0"
     ARCHS: arm64
 targets:
-  SwiftDesk:
+  ScreenSwoop:
     type: application
     platform: iOS
     sources:
@@ -20,47 +20,47 @@ targets:
       - package: SwiftDeskKit
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: com.swiftdesk.mobile
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.pan1c.remote
         TARGETED_DEVICE_FAMILY: "1,2"
         MARKETING_VERSION: "0.1.0"
         CURRENT_PROJECT_VERSION: "3"
         GENERATE_INFOPLIST_FILE: YES
-        INFOPLIST_KEY_CFBundleDisplayName: SwiftDesk
+        INFOPLIST_KEY_CFBundleDisplayName: ScreenSwoop
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_UIApplicationSceneManifest_Generation: YES
         INFOPLIST_KEY_UILaunchScreen_Generation: YES
         INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents: YES
         INFOPLIST_KEY_UISupportedInterfaceOrientations: UIInterfaceOrientationPortrait UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
         INFOPLIST_KEY_UISupportedInterfaceOrientations_iPad: UIInterfaceOrientationPortrait UIInterfaceOrientationPortraitUpsideDown UIInterfaceOrientationLandscapeLeft UIInterfaceOrientationLandscapeRight
-        INFOPLIST_KEY_NSLocalNetworkUsageDescription: SwiftDesk discovers and connects to your Macs on the local network.
-        INFOPLIST_FILE: ../../mobile/Info.plist
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: ScreenSwoop discovers and connects to your Macs on the local network.
+        INFOPLIST_FILE: ../mobile/Info.plist
         ENABLE_DEBUG_DYLIB: NO
-  SwiftDeskMobileTests:
+  ScreenSwoopMobileTests:
     type: bundle.unit-test
     platform: iOS
     sources: [ClientTests]
     dependencies:
-      - target: SwiftDesk
+      - target: ScreenSwoop
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.swiftdesk.mobile.tests
-  SwiftDeskMobileUITests:
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.pan1c.remote.tests
+  ScreenSwoopMobileUITests:
     type: bundle.ui-testing
     platform: iOS
     sources: [ClientUITests]
     dependencies:
-      - target: SwiftDesk
+      - target: ScreenSwoop
     settings:
       base:
         GENERATE_INFOPLIST_FILE: YES
-        PRODUCT_BUNDLE_IDENTIFIER: com.swiftdesk.mobile.ui-tests
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.pan1c.remote.ui-tests
 schemes:
-  SwiftDesk:
+  ScreenSwoop:
     build:
       targets:
-        SwiftDesk: all
+        ScreenSwoop: all
     test:
       targets:
-        - SwiftDeskMobileTests
-        - SwiftDeskMobileUITests
+        - ScreenSwoopMobileTests
+        - ScreenSwoopMobileUITests

@@ -53,7 +53,7 @@ public final class SyntheticFrameSource: HostFrameSource, @unchecked Sendable {
         return [
             DisplayDescriptor(
                 id: 1,
-                name: "SwiftDesk Synthetic Display",
+                name: "ScreenSwoop Synthetic Display",
                 width: w,
                 height: h,
                 scaleFactor: scale,

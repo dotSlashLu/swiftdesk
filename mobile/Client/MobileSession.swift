@@ -10,7 +10,7 @@ import SwiftDeskKit
 import UIKit
 import VideoToolbox
 
-private let displayLogger = Logger(subsystem: "com.swiftdesk.mobile", category: "display")
+private let displayLogger = Logger(subsystem: "xyz.pan1c.remote", category: "display")
 
 struct RemoteDisplay: Decodable, Identifiable, Equatable {
     let displayID: UInt32
@@ -208,7 +208,7 @@ final class MobileSession: ObservableObject {
     init() {
         let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let keyURL = appSupport.appendingPathComponent("SwiftDesk/mobile-identity.key")
+        let keyURL = appSupport.appendingPathComponent("mobile-identity.key")
         self.identity = (try? DeviceIdentity.loadOrCreate(at: keyURL)) ?? DeviceIdentity()
 
     }
@@ -281,7 +281,7 @@ final class MobileSession: ObservableObject {
 
     func reconnectInPlace(manual: Bool = false) {
         guard let ctx = resumeContext else {
-            phase = .reconnectFailed("Session timed out while SwiftDesk was in the background.")
+            phase = .reconnectFailed(String(localized: "Session timed out while ScreenSwoop was in the background."))
             return
         }
         reconnectRetryTask?.cancel()
@@ -337,7 +337,7 @@ final class MobileSession: ObservableObject {
                 recordDiagnostic("suspended session expired after \(Int(elapsed))s")
                 resumeContext = nil
                 suspendedAt = nil
-                phase = .reconnectFailed("Session timed out while SwiftDesk was in the background.")
+                phase = .reconnectFailed(String(localized: "Session timed out while ScreenSwoop was in the background."))
             }
         case .reconnecting:
             if activeClient == nil, resumeContext != nil {
@@ -391,14 +391,14 @@ final class MobileSession: ObservableObject {
                     discoveredID = bonjour.deviceID
                 } else if looksLikeDeviceID(ctx.address) || ctx.forceRelay {
                     guard let relayConfig else {
-                        throw RelayTransportError.protocolError("Configure your SwiftDesk Relay server in Settings to connect by Device ID.")
+                        throw RelayTransportError.protocolError(String(localized: "Configure your ScreenSwoop Relay server in Settings to connect by Device ID."))
                     }
                     useRelay = relayConfig
                 } else {
                     directEndpoint = Self.parseEndpoint(ctx.address)
                 }
 
-                let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? "SwiftDesk for iPad" : "SwiftDesk for iPhone"
+                let deviceName = UIDevice.current.userInterfaceIdiom == .pad ? String(localized: "ScreenSwoop for iPad") : String(localized: "ScreenSwoop for iPhone")
                 let bitrate: Int
                 switch ctx.quality {
                 case .best: bitrate = 20_000_000
@@ -594,7 +594,7 @@ final class MobileSession: ObservableObject {
 
     private func beginKeepAliveBackgroundTask() {
         endKeepAliveBackgroundTask()
-        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "SwiftDesk.SessionKeepAlive") { [weak self] in
+        backgroundTask = UIApplication.shared.beginBackgroundTask(withName: "ScreenSwoop.SessionKeepAlive") { [weak self] in
             DispatchQueue.main.async {
                 self?.handleBackgroundTaskExpired()
             }
@@ -919,7 +919,7 @@ final class MobileSession: ObservableObject {
             "display=\($0.display) rev=\($0.displayRevision) desktop=\(Int($0.desktopSize.width))x\(Int($0.desktopSize.height)) img=\($0.image.width)x\($0.image.height)"
         } ?? "none"
         let header = [
-            "SwiftDesk Mobile Display Diagnostics (Native QUIC + HEVC)",
+            String(localized: "ScreenSwoop Mobile Display Diagnostics (Native QUIC + HEVC)"),
             "Device: \(device.model) (\(device.systemName) \(device.systemVersion))",
             "Host: \(name)",
             "Capabilities: adaptive=\(supportsAdaptiveDisplay) fitAvailable=\(fitAvailable) input=\(inputAllowed)",

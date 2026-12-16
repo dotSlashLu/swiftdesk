@@ -27,14 +27,6 @@ final class SavedHosts: ObservableObject {
         self.defaults = defaults
         hosts = defaults.data(forKey: Self.storageKey)
             .flatMap { try? JSONDecoder().decode([SavedHost].self, from: $0) } ?? []
-        if !defaults.bool(forKey: "savedHosts.migrated") {
-            let previous = Self.normalize(defaults.string(forKey: "peerID") ?? "")
-            if !previous.isEmpty, !hosts.contains(where: { $0.id == previous }) {
-                hosts.append(SavedHost(id: previous, name: ""))
-                persist()
-            }
-            defaults.set(true, forKey: "savedHosts.migrated")
-        }
     }
 
     init(preview hosts: [SavedHost]) {

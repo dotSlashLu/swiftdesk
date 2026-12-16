@@ -18,7 +18,7 @@ struct MobileSettingsView: View {
 
                     if prefs.server.useCustomServer {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("SwiftDesk Relay Server")
+                            Text("ScreenSwoop Relay Server")
                                 .font(.caption.weight(.medium))
                                 .foregroundStyle(.secondary)
                             TextField("relay.example.com", text: $prefs.server.relayServer)
@@ -36,9 +36,9 @@ struct MobileSettingsView: View {
                             HStack {
                                 Group {
                                     if showKey {
-                                        TextField("SWIFTDESK_RELAY_TOKEN", text: $prefs.server.publicKey)
+                                        TextField("Relay access token", text: $prefs.server.publicKey)
                                     } else {
-                                        SecureField("SWIFTDESK_RELAY_TOKEN", text: $prefs.server.publicKey)
+                                        SecureField("Relay access token", text: $prefs.server.publicKey)
                                     }
                                 }
                                 .keyboardType(.asciiCapable)

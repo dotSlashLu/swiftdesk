@@ -373,7 +373,7 @@ enum ClipboardPolicy {
 }
 
 /// Coordinates native macOS `NSPasteboard` sync for the active remote session:
-/// - Focus-scoped outgoing sync (never snoops while SwiftDesk is in the background)
+/// - Focus-scoped outgoing sync (never snoops while ScreenSwoop is in the background)
 /// - Instant focus-in & `⌘V` paste-barrier flush (eliminates ⌘C → ⌘V race conditions)
 /// - Automatic password-manager (`ConcealedType` / `TransientType`) protection with one-click Send Once
 /// - File copy-paste initiation and live transfer progress / cancellation

@@ -1,7 +1,7 @@
 import SwiftUI
 import SwiftDeskKit
 import XCTest
-@testable import SwiftDesk
+@testable import ScreenSwoop
 
 @MainActor
 final class MobileWindowLayoutTests: XCTestCase {

@@ -141,8 +141,8 @@
 "Enable remote audio by default" = "デフォルトでリモート音声を有効にする";
 "Enable remote audio for this session" = "このセッションでリモート音声を有効にする";
 "Enable Sharing" = "共有を有効にする";
-"Enable SwiftDesk. If macOS offers Quit & Reopen, follow that prompt." = "SwiftDesk を許可してください。macOS に「終了して再度開く」と表示された場合は、その案内に従ってください。";
-"Enable SwiftDesk. macOS may ask you to unlock the settings first." = "SwiftDesk を許可してください。macOS から設定のロック解除を求められる場合があります。";
+"Enable ScreenSwoop. If macOS offers Quit & Reopen, follow that prompt." = "ScreenSwoop を許可してください。macOS に「終了して再度開く」と表示された場合は、その案内に従ってください。";
+"Enable ScreenSwoop. macOS may ask you to unlock the settings first." = "ScreenSwoop を許可してください。macOS から設定のロック解除を求められる場合があります。";
 "Encryption" = "暗号化";
 "Enter a UDP port between 1 and 65535." = "UDP ポートには 1〜65535 の数値を入力してください。";
 "Enter an ID or address" = "ID またはアドレスを入力";
@@ -186,7 +186,7 @@
 "Host service is unavailable" = "ホストサービスを利用できません";
 "Host stopped" = "ホスト停止中";
 "Hosting paused" = "ホストを一時停止中";
-"How will you use SwiftDesk on this Mac?" = "この Mac で SwiftDesk をどのように使いますか？";
+"How will you use ScreenSwoop on this Mac?" = "この Mac で ScreenSwoop をどのように使いますか？";
 "ID %@" = "ID %@";
 "ID does not exist" = "デバイス ID が見つかりません";
 "ID server" = "ID サーバー";
@@ -237,7 +237,7 @@
 "No events yet. Connect to a peer to populate this log." = "イベントはまだありません。リモートデバイスに接続すると、ログが記録されます。";
 "No Mac restart needed for installation" = "インストール時の Mac の再起動は不要";
 "No matching Macs" = "一致する Mac がありません";
-"Not connected to the SwiftDesk core" = "SwiftDesk の接続サービスに接続されていません";
+"Not connected to the ScreenSwoop core" = "ScreenSwoop の接続サービスに接続されていません";
 "Not connected yet" = "接続履歴なし";
 "Not installed" = "未インストール";
 "Not Now" = "今はしない";
@@ -251,9 +251,9 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "「プライバシーとセキュリティ」から「画面収録」または「画面とシステムオーディオの収録」を開きます。";
 "Open Settings…" = "設定を開く…";
 "Open Share This Mac anytime if you want another device to connect here." = "他のデバイスからこの Mac に接続したいときは、いつでも「この Mac を共有」から有効にできます。";
-"Open SwiftDesk at login" = "ログイン時に SwiftDesk を自動的に開く";
-"Open SwiftDesk on the unlocked Mac to set up keyboard access." = "Mac のロックを解除して SwiftDesk を開き、キーボード操作を設定してください。";
-"Open SwiftDesk Settings" = "SwiftDesk の設定を開く";
+"Open ScreenSwoop at login" = "ログイン時に ScreenSwoop を自動的に開く";
+"Open ScreenSwoop on the unlocked Mac to set up keyboard access." = "Mac のロックを解除して ScreenSwoop を開き、キーボード操作を設定してください。";
+"Open ScreenSwoop Settings" = "ScreenSwoop の設定を開く";
 "Open System Settings → Privacy & Security to manage this permission." = "この権限を管理するには、「システム設定」→「プライバシーとセキュリティ」を開いてください。";
 "OPTIONAL" = "任意";
 "Optional · Off" = "任意 · オフ";
@@ -278,7 +278,7 @@
 "Protocol" = "プロトコル";
 "Public key" = "公開鍵";
 "Quick connect" = "クイック接続";
-"Quit SwiftDesk" = "SwiftDesk を終了";
+"Quit ScreenSwoop" = "ScreenSwoop を終了";
 "Ready for remote control" = "リモート操作できます";
 "Ready for view-only sharing" = "表示専用で共有できます";
 "Reconnect" = "再接続";
@@ -353,12 +353,12 @@
 "Standard" = "標準";
 "Star a saved Mac to keep it close." = "保存済みの Mac に星を付けて、すばやくアクセスできます。";
 "Start with Screen Recording below. You can enable remote control separately." = "まず下の「画面収録」を許可してください。リモート操作は別途許可できます。";
-"Starting SwiftDesk…" = "SwiftDesk を起動中…";
+"Starting ScreenSwoop…" = "ScreenSwoop を起動中…";
 "Startup" = "起動";
 "Status" = "状態";
 "Stopped" = "停止中";
-"SwiftDesk core did not start" = "SwiftDesk の接続サービスが起動しませんでした";
-"SwiftDesk is disconnected. Open the app again to reconnect." = "SwiftDesk は切断されています。アプリを開き直して再接続してください。";
+"ScreenSwoop core did not start" = "ScreenSwoop の接続サービスが起動しませんでした";
+"ScreenSwoop is disconnected. Open the app again to reconnect." = "ScreenSwoop は切断されています。アプリを開き直して再接続してください。";
 "System & App Protection Override" = "システムとアプリの保護のオーバーライド";
 "UDP port" = "UDP ポート";
 "Temporary only" = "一時パスワードのみ";
@@ -368,7 +368,7 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "接続時にこのMacを記憶するオプションを選ぶと、パスワードがキーチェーンに保存されます。";
 "The host screen is locked. Unlock it to control apps and move windows." = "ホストの画面はロック中です。アプリの操作やウインドウの移動にはロック解除が必要です。";
 "The host service did not respond. Try again." = "ホストサービスが応答しませんでした。もう一度お試しください。";
-"The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "ホストサービスが起動しませんでした。SwiftDesk.app に接続サービスが含まれていることを確認して再接続してください。";
+"The host service did not start. Check that ScreenSwoop.app includes its connection service, then reconnect." = "ホストサービスが起動しませんでした。ScreenSwoop.app に接続サービスが含まれていることを確認して再接続してください。";
 "The password was rejected. Enter the current password from the host." = "パスワードが拒否されました。ホストの現在のパスワードを入力してください。";
 "This removes the saved Mac and its connection password from your keychain." = "保存済みのMacを削除し、その接続パスワードをキーチェーンから削除します。";
 "The virtual display could not resize" = "仮想ディスプレイのサイズを変更できませんでした";
@@ -378,7 +378,7 @@
 "This Mac is ready. Share your ID and password with someone you trust." = "準備が整いました。信頼できる相手にデバイス ID とパスワードを共有してください。";
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "この Mac は現在未対応の手動承認を使用しています。「セキュリティ」設定でパスワード認証を有効にしてください。";
 "This Mac…" = "この Mac…";
-"This setting is managed by your SwiftDesk build." = "この設定は使用中の SwiftDesk ビルドによって管理されています。";
+"This setting is managed by your ScreenSwoop build." = "この設定は使用中の ScreenSwoop ビルドによって管理されています。";
 "Timed out waiting for the remote screen. Please reconnect." = "リモート画面の待機がタイムアウトしました。再接続してください。";
 "Timeout" = "接続がタイムアウトしました";
 "TLS fallback" = "TLS フォールバック";
@@ -440,12 +440,16 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "現在 ⌃Space や ⌘Space などのシステムショートカットはこの Mac で動作します。アクセスを許可するとリモート Mac に転送されます。";
 "Build" = "ビルド";
-"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "現在のリモート接続は切断されます。SwiftDesk を再度開き、アクセス権を確認します。";
-"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "システム設定で SwiftDesk を有効にして再確認してもアクセス権が必要と表示される場合は、SwiftDesk を終了して開き直すと設定が反映されます。";
+"Active remote connections will end. ScreenSwoop will reopen and check permissions again." = "現在のリモート接続は切断されます。ScreenSwoop を再度開き、アクセス権を確認します。";
+"If ScreenSwoop is enabled in System Settings and Check Again still shows Needs access, quit and reopen ScreenSwoop to apply the permission." = "システム設定で ScreenSwoop を有効にして再確認してもアクセス権が必要と表示される場合は、ScreenSwoop を終了して開き直すと設定が反映されます。";
 "Quit & Reopen" = "終了して再度開く";
 "Quit & Reopen…" = "終了して再度開く…";
-"Quit and reopen SwiftDesk?" = "SwiftDesk を終了して再度開きますか？";
-"Quit and reopen SwiftDesk, then check permissions again." = "SwiftDesk を終了して再度開き、アクセス権をもう一度確認してください。";
-"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "SwiftDesk を選んでアプリの操作と入力を許可してください。一覧にない場合は「+」をクリックして追加してください。";
+"Quit and reopen ScreenSwoop?" = "ScreenSwoop を終了して再度開きますか？";
+"Quit and reopen ScreenSwoop, then check permissions again." = "ScreenSwoop を終了して再度開き、アクセス権をもう一度確認してください。";
+"Select ScreenSwoop to allow app control and input. If it’s missing, click + to add it." = "ScreenSwoop を選んでアプリの操作と入力を許可してください。一覧にない場合は「+」をクリックして追加してください。";
 "Keyboard and mouse access is missing." = "キーボードとマウスへのアクセスが許可されていません。";
 "App control access is missing." = "アプリの操作が許可されていません。";
+"ScreenSwoop" = "ScreenSwoop";
+"Optional access token" = "アクセストークン（任意）";
+"ScreenSwoop engine is not running." = "ScreenSwoop のエンジンが動作していません。";
+"Configure your ScreenSwoop Relay server in Settings → Network to connect by Device ID." = "デバイス ID で接続するには、「設定 → ネットワーク」で ScreenSwoop のリレーサーバを設定してください。";

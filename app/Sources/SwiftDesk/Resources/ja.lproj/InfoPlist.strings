@@ -1,2 +1,5 @@
-"NSScreenCaptureUsageDescription" = "SwiftDesk は、許可したリモート接続にこの Mac の画面を共有します。";
-"NSAppleEventsUsageDescription" = "SwiftDesk は Apple イベントを使ってヘルパーサービスを管理します。";
+"CFBundleName" = "ScreenSwoop";
+"CFBundleDisplayName" = "ScreenSwoop";
+"NSLocalNetworkUsageDescription" = "ScreenSwoop はローカルネットワーク上の Mac を検出して接続します。";
+"NSScreenCaptureUsageDescription" = "ScreenSwoop は、許可したリモート接続にこの Mac の画面を共有します。";
+"NSAppleEventsUsageDescription" = "ScreenSwoop は Apple イベントを使ってヘルパーサービスを管理します。";

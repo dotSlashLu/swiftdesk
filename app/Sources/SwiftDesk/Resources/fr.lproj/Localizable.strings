@@ -141,8 +141,8 @@
 "Enable remote audio by default" = "Activer l’audio distant par défaut";
 "Enable remote audio for this session" = "Activer l’audio distant pour cette session";
 "Enable Sharing" = "Activer le partage";
-"Enable SwiftDesk. If macOS offers Quit & Reopen, follow that prompt." = "Autorisez SwiftDesk. Si macOS propose de quitter et rouvrir l’application, suivez cette indication.";
-"Enable SwiftDesk. macOS may ask you to unlock the settings first." = "Autorisez SwiftDesk. macOS peut vous demander de déverrouiller les réglages au préalable.";
+"Enable ScreenSwoop. If macOS offers Quit & Reopen, follow that prompt." = "Autorisez ScreenSwoop. Si macOS propose de quitter et rouvrir l’application, suivez cette indication.";
+"Enable ScreenSwoop. macOS may ask you to unlock the settings first." = "Autorisez ScreenSwoop. macOS peut vous demander de déverrouiller les réglages au préalable.";
 "Encryption" = "Chiffrement";
 "Enter a UDP port between 1 and 65535." = "Saisissez un port UDP compris entre 1 et 65535.";
 "Enter an ID or address" = "Saisir un identifiant ou une adresse";
@@ -186,7 +186,7 @@
 "Host service is unavailable" = "Service hôte indisponible";
 "Host stopped" = "Hôte arrêté";
 "Hosting paused" = "Hébergement en pause";
-"How will you use SwiftDesk on this Mac?" = "Comment souhaitez-vous utiliser SwiftDesk sur ce Mac ?";
+"How will you use ScreenSwoop on this Mac?" = "Comment souhaitez-vous utiliser ScreenSwoop sur ce Mac ?";
 "ID %@" = "ID %@";
 "ID does not exist" = "Cet identifiant n’existe pas";
 "ID server" = "Serveur d’identification";
@@ -237,7 +237,7 @@
 "No events yet. Connect to a peer to populate this log." = "Aucun événement. Connectez-vous à un appareil pour alimenter ce journal.";
 "No Mac restart needed for installation" = "Installation sans redémarrage du Mac";
 "No matching Macs" = "Aucun Mac correspondant";
-"Not connected to the SwiftDesk core" = "Aucune connexion au service SwiftDesk";
+"Not connected to the ScreenSwoop core" = "Aucune connexion au service ScreenSwoop";
 "Not connected yet" = "Aucune connexion pour le moment";
 "Not installed" = "Non installé";
 "Not Now" = "Plus tard";
@@ -251,9 +251,9 @@
 "Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)." = "Ouvrez « Confidentialité et sécurité » → « Enregistrement de l’écran » ou « Enregistrement de l’écran et de l’audio système ».";
 "Open Settings…" = "Ouvrir les réglages…";
 "Open Share This Mac anytime if you want another device to connect here." = "Ouvrez « Partager ce Mac » à tout moment si vous souhaitez qu’un autre appareil se connecte ici.";
-"Open SwiftDesk at login" = "Ouvrir SwiftDesk à l’ouverture de session";
-"Open SwiftDesk on the unlocked Mac to set up keyboard access." = "Ouvrez SwiftDesk sur le Mac déverrouillé pour configurer l’accès au clavier.";
-"Open SwiftDesk Settings" = "Ouvrir les réglages de SwiftDesk";
+"Open ScreenSwoop at login" = "Ouvrir ScreenSwoop à l’ouverture de session";
+"Open ScreenSwoop on the unlocked Mac to set up keyboard access." = "Ouvrez ScreenSwoop sur le Mac déverrouillé pour configurer l’accès au clavier.";
+"Open ScreenSwoop Settings" = "Ouvrir les réglages de ScreenSwoop";
 "Open System Settings → Privacy & Security to manage this permission." = "Ouvrez « Réglages Système » → « Confidentialité et sécurité » pour gérer cette autorisation.";
 "OPTIONAL" = "FACULTATIF";
 "Optional · Off" = "Facultatif · Désactivé";
@@ -278,7 +278,7 @@
 "Protocol" = "Protocole";
 "Public key" = "Clé publique";
 "Quick connect" = "Connexion rapide";
-"Quit SwiftDesk" = "Quitter SwiftDesk";
+"Quit ScreenSwoop" = "Quitter ScreenSwoop";
 "Ready for remote control" = "Prêt pour le contrôle à distance";
 "Ready for view-only sharing" = "Prêt pour l’affichage seul";
 "Reconnect" = "Reconnecter";
@@ -301,7 +301,7 @@
 "Retina HiDPI" = "Retina HiDPI";
 "Retry" = "Réessayer";
 "Return here to verify both app control and keyboard input." = "Revenez ici pour vérifier le contrôle des applications et la saisie au clavier.";
-"Return here. We’ll check whether the running host can share your screen." = "Revenez ici. SwiftDesk vérifiera si l’hôte en cours d’exécution peut partager votre écran.";
+"Return here. We’ll check whether the running host can share your screen." = "Revenez ici. ScreenSwoop vérifiera si l’hôte en cours d’exécution peut partager votre écran.";
 "Revert" = "Rétablir";
 "Running" = "En cours";
 "Direct IP only" = "IP directe uniquement";
@@ -353,12 +353,12 @@
 "Standard" = "Standard";
 "Star a saved Mac to keep it close." = "Ajoutez un Mac enregistré aux favoris pour le retrouver rapidement.";
 "Start with Screen Recording below. You can enable remote control separately." = "Commencez par autoriser l’enregistrement de l’écran ci-dessous. Le contrôle à distance s’active séparément.";
-"Starting SwiftDesk…" = "Démarrage de SwiftDesk…";
+"Starting ScreenSwoop…" = "Démarrage de ScreenSwoop…";
 "Startup" = "Démarrage";
 "Status" = "État";
 "Stopped" = "Arrêté";
-"SwiftDesk core did not start" = "Le service de connexion SwiftDesk n’a pas démarré";
-"SwiftDesk is disconnected. Open the app again to reconnect." = "SwiftDesk est déconnecté. Rouvrez l’application pour rétablir la connexion.";
+"ScreenSwoop core did not start" = "Le service de connexion ScreenSwoop n’a pas démarré";
+"ScreenSwoop is disconnected. Open the app again to reconnect." = "ScreenSwoop est déconnecté. Rouvrez l’application pour rétablir la connexion.";
 "System & App Protection Override" = "Dérogation à la protection du système et des apps";
 "UDP port" = "Port UDP";
 "Temporary only" = "Temporaire uniquement";
@@ -368,7 +368,7 @@
 "Select “Remember this Mac” when connecting to save its password in your keychain." = "Lors de la connexion, choisissez de mémoriser ce Mac pour enregistrer son mot de passe dans le trousseau.";
 "The host screen is locked. Unlock it to control apps and move windows." = "L’écran de l’hôte est verrouillé. Déverrouillez-le pour contrôler les applications et déplacer les fenêtres.";
 "The host service did not respond. Try again." = "Le service hôte ne répond pas. Réessayez.";
-"The host service did not start. Check that SwiftDesk.app includes its connection service, then reconnect." = "Le service hôte n’a pas démarré. Vérifiez que SwiftDesk.app contient le service de connexion, puis reconnectez-vous.";
+"The host service did not start. Check that ScreenSwoop.app includes its connection service, then reconnect." = "Le service hôte n’a pas démarré. Vérifiez que ScreenSwoop.app contient le service de connexion, puis reconnectez-vous.";
 "The password was rejected. Enter the current password from the host." = "Le mot de passe a été refusé. Saisissez le mot de passe actuel de l’hôte.";
 "This removes the saved Mac and its connection password from your keychain." = "Le Mac enregistré sera supprimé et son mot de passe de connexion sera effacé du trousseau.";
 "The virtual display could not resize" = "Impossible de redimensionner l’écran virtuel";
@@ -378,7 +378,7 @@
 "This Mac is ready. Share your ID and password with someone you trust." = "Ce Mac est prêt. Partagez votre identifiant et votre mot de passe avec une personne de confiance.";
 "This Mac uses manual approval, which isn’t available yet. Enable password access in Security Settings." = "Ce Mac utilise l’approbation manuelle, qui est encore indisponible. Activez l’accès par mot de passe dans les réglages de sécurité.";
 "This Mac…" = "Ce Mac…";
-"This setting is managed by your SwiftDesk build." = "Ce réglage est géré par votre version de SwiftDesk.";
+"This setting is managed by your ScreenSwoop build." = "Ce réglage est géré par votre version de ScreenSwoop.";
 "Timed out waiting for the remote screen. Please reconnect." = "Le délai d’attente de l’écran distant a expiré. Veuillez vous reconnecter.";
 "Timeout" = "Délai d’attente dépassé";
 "TLS fallback" = "Repli TLS";
@@ -440,12 +440,16 @@
 
 "System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac." = "Les raccourcis système comme ⌃Espace et ⌘Espace restent actuellement sur ce Mac. Autorisez l’accès pour les transférer au Mac distant.";
 "Build" = "Compilation";
-"Active remote connections will end. SwiftDesk will reopen and check permissions again." = "Les connexions à distance actives seront interrompues. SwiftDesk se rouvrira et vérifiera de nouveau les autorisations.";
-"If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission." = "Si SwiftDesk est activé dans Réglages Système et que l’accès est toujours requis après la vérification, quittez puis rouvrez SwiftDesk pour appliquer l’autorisation.";
+"Active remote connections will end. ScreenSwoop will reopen and check permissions again." = "Les connexions à distance actives seront interrompues. ScreenSwoop se rouvrira et vérifiera de nouveau les autorisations.";
+"If ScreenSwoop is enabled in System Settings and Check Again still shows Needs access, quit and reopen ScreenSwoop to apply the permission." = "Si ScreenSwoop est activé dans Réglages Système et que l’accès est toujours requis après la vérification, quittez puis rouvrez ScreenSwoop pour appliquer l’autorisation.";
 "Quit & Reopen" = "Quitter et rouvrir";
 "Quit & Reopen…" = "Quitter et rouvrir…";
-"Quit and reopen SwiftDesk?" = "Quitter et rouvrir SwiftDesk ?";
-"Quit and reopen SwiftDesk, then check permissions again." = "Quittez puis rouvrez SwiftDesk et vérifiez de nouveau les autorisations.";
-"Select SwiftDesk to allow app control and input. If it’s missing, click + to add it." = "Sélectionnez SwiftDesk pour autoriser le contrôle des apps et la saisie. Si SwiftDesk ne figure pas dans la liste, cliquez sur + pour l’ajouter.";
+"Quit and reopen ScreenSwoop?" = "Quitter et rouvrir ScreenSwoop ?";
+"Quit and reopen ScreenSwoop, then check permissions again." = "Quittez puis rouvrez ScreenSwoop et vérifiez de nouveau les autorisations.";
+"Select ScreenSwoop to allow app control and input. If it’s missing, click + to add it." = "Sélectionnez ScreenSwoop pour autoriser le contrôle des apps et la saisie. Si ScreenSwoop ne figure pas dans la liste, cliquez sur + pour l’ajouter.";
 "Keyboard and mouse access is missing." = "L’accès au clavier et à la souris est manquant.";
 "App control access is missing." = "L’autorisation de contrôler les apps est manquante.";
+"ScreenSwoop" = "ScreenSwoop";
+"Optional access token" = "Jeton d’accès facultatif";
+"ScreenSwoop engine is not running." = "Le moteur de ScreenSwoop est arrêté.";
+"Configure your ScreenSwoop Relay server in Settings → Network to connect by Device ID." = "Configurez le serveur relais ScreenSwoop dans Réglages → Réseau pour vous connecter par identifiant d’appareil.";

@@ -269,7 +269,6 @@ final class MobilePreferences: ObservableObject {
         static let cursorSpeed = "mobile.cursorSpeed.v1"
         static let rememberHosts = "mobile.rememberHosts.v1"
         static let savedHosts = "mobile.savedHosts.v1"
-        static let legacyLastAddress = "mobile.lastAddress"
     }
 
     init(defaults: UserDefaults = .standard) {
@@ -296,15 +295,8 @@ final class MobilePreferences: ObservableObject {
         cursorSpeed = min(2.5, max(0.5, storedSpeed))
         rememberHosts = defaults.object(forKey: Keys.rememberHosts) as? Bool ?? true
 
-        var loaded = defaults.data(forKey: Keys.savedHosts)
+        hosts = defaults.data(forKey: Keys.savedHosts)
             .flatMap { try? JSONDecoder().decode([MobileSavedHost].self, from: $0) } ?? []
-        if loaded.isEmpty, let legacy = defaults.string(forKey: Keys.legacyLastAddress) {
-            let normalized = MobileTargetKind.normalize(legacy)
-            if !normalized.isEmpty {
-                loaded.append(MobileSavedHost(id: normalized))
-            }
-        }
-        hosts = loaded
     }
 
     var effectiveFPS: Int32 {

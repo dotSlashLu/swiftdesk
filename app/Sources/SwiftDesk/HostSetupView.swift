@@ -87,11 +87,11 @@ struct HostSetupView: View {
                 .font(DeskStyle.detail).foregroundStyle(.secondary)
             }
         }
-        .confirmationDialog(l10n("Quit and reopen SwiftDesk?"), isPresented: $confirmsReopen) {
+        .confirmationDialog(l10n("Quit and reopen ScreenSwoop?"), isPresented: $confirmsReopen) {
             Button(l10n("Quit & Reopen")) { access.reopenApp() }
             Button(l10n("Cancel"), role: .cancel) {}
         } message: {
-            Text(l10n("Active remote connections will end. SwiftDesk will reopen and check permissions again."))
+            Text(l10n("Active remote connections will end. ScreenSwoop will reopen and check permissions again."))
         }
         .onChange(of: core.connected, initial: true) { _, connected in
             if connected { access.refresh() } else { access.disconnected() }
@@ -202,13 +202,13 @@ struct HostSetupView: View {
             switch permission {
             case .screenRecording:
                 step(1, l10n("Open Privacy & Security → Screen Recording (or Screen & System Audio Recording)."))
-                step(2, l10n("Enable SwiftDesk. If macOS offers Quit & Reopen, follow that prompt."))
+                step(2, l10n("Enable ScreenSwoop. If macOS offers Quit & Reopen, follow that prompt."))
                 step(3, l10n("Return here. We’ll check whether the running host can share your screen."))
             case .accessibility:
                 step(1, l10n("Open Privacy & Security → %@.", l10n(HostAccess.inputSettingsName)))
                 step(2, l10n(HostAccess.hasSplitInputSettings
-                     ? "Select SwiftDesk to allow app control and input. If it’s missing, click + to add it."
-                     : "Enable SwiftDesk. macOS may ask you to unlock the settings first."))
+                     ? "Select ScreenSwoop to allow app control and input. If it’s missing, click + to add it."
+                     : "Enable ScreenSwoop. macOS may ask you to unlock the settings first."))
                 step(3, l10n("Return here to verify both app control and keyboard input."))
                 if let missing = access.snapshot?.partialInputStatus {
                     Text(l10n(missing))
@@ -232,7 +232,7 @@ struct HostSetupView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(l10n("Access is not active yet"), systemImage: "clock")
                 .font(DeskStyle.detail.weight(.medium)).foregroundStyle(.orange)
-            Text(l10n("If SwiftDesk is enabled in System Settings and Check Again still shows Needs access, quit and reopen SwiftDesk to apply the permission."))
+            Text(l10n("If ScreenSwoop is enabled in System Settings and Check Again still shows Needs access, quit and reopen ScreenSwoop to apply the permission."))
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(l10n("Check Again")) { access.refresh() }

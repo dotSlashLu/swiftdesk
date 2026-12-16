@@ -149,7 +149,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                 let isVirtual = (virtualID != nil && scDisplay.displayID == virtualID)
                 let name: String
                 if isVirtual {
-                    name = "SwiftDesk Adaptive Display"
+                    name = "ScreenSwoop Adaptive Display"
                 } else {
                     physicalIndex += 1
                     name = "Display \(physicalIndex)"
@@ -186,7 +186,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
             let isVirtual = (virtualID != nil && id == virtualID)
             return DisplayDescriptor(
                 id: id,
-                name: isVirtual ? "SwiftDesk Adaptive Display" : "Display \(idx + 1)",
+                name: isVirtual ? "ScreenSwoop Adaptive Display" : "Display \(idx + 1)",
                 width: pixelW,
                 height: pixelH,
                 scaleFactor: max(1.0, scale),
@@ -439,7 +439,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
     private static func wakeDisplaysIfNeeded() {
         var assertionID: IOPMAssertionID = 0
         IOPMAssertionDeclareUserActivity(
-            "SwiftDesk remote session" as CFString,
+            "ScreenSwoop remote session" as CFString,
             kIOPMUserActiveLocal,
             &assertionID
         )
@@ -469,7 +469,7 @@ public final class ScreenCaptureEngine: NSObject, HostFrameSource, @unchecked Se
                 if IOPMAssertionCreateWithName(
                     kIOPMAssertionTypePreventUserIdleDisplaySleep as CFString,
                     IOPMAssertionLevel(kIOPMAssertionLevelOn),
-                    "SwiftDesk active remote session" as CFString,
+                    "ScreenSwoop active remote session" as CFString,
                     &id
                 ) == kIOReturnSuccess {
                     self.sleepAssertionID = id

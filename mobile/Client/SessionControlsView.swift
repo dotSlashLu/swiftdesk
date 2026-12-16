@@ -180,7 +180,7 @@ struct SessionControlsView: View {
                                 Text("Fit to Window")
                                     .font(.subheadline.weight(.semibold))
                                     .foregroundStyle(.primary)
-                                Text(session.fitAvailable ? "Match Mac display to iPad screen" : "Update SwiftDesk on the Mac")
+                                Text(session.fitAvailable ? "Match Mac display to iPad screen" : String(localized: "Update ScreenSwoop on the Mac"))
                                     .font(.caption)
                                     .foregroundStyle(.secondary)
                             }

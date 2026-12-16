@@ -2,6 +2,16 @@ import XCTest
 @testable import SwiftDesk
 
 final class LocalizationTests: XCTestCase {
+    func testLocalizedProductNameAndLoginItem() {
+        for language in AppLanguage.supported {
+            let name = language == .simplifiedChinese ? "随屏" : language == .traditionalChinese ? "隨屏" : "ScreenSwoop"
+            let l10n = Localization(language)
+            XCTAssertEqual(l10n("ScreenSwoop"), name)
+            XCTAssertTrue(l10n("Open ScreenSwoop at login").contains(name))
+            XCTAssertTrue(l10n("Quit ScreenSwoop").contains(name))
+        }
+    }
+
     func testSystemLanguageMatchesRegionalAndScriptVariants() {
         let examples: [(String, AppLanguage)] = [
             ("zh-CN", .simplifiedChinese), ("zh-SG", .simplifiedChinese),
@@ -37,11 +47,11 @@ final class LocalizationTests: XCTestCase {
     }
 
     func testExistingErrorCanBeRenderedInAnotherLanguage() {
-        let error = LocalizedMessage("Couldn’t check permissions. %@", "Not connected to the SwiftDesk core")
+        let error = LocalizedMessage("Couldn’t check permissions. %@", "Not connected to the ScreenSwoop core")
         XCTAssertEqual(Localization(.english).message(error),
-                       "Couldn’t check permissions. Not connected to the SwiftDesk core")
+                       "Couldn’t check permissions. Not connected to the ScreenSwoop core")
         XCTAssertEqual(Localization(.simplifiedChinese).message(error),
-                       "无法检查权限。尚未连接到 SwiftDesk 连接服务")
+                       "无法检查权限。尚未连接到随屏连接服务")
         XCTAssertEqual(Localization(.french).message(LocalizedMessage("ID does not exist")), "Cet identifiant n’existe pas")
         XCTAssertEqual(Localization(.french).message(LocalizedMessage("Diagnostic at 45%")), "Diagnostic at 45%")
     }

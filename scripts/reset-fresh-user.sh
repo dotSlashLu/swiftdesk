@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Resets SwiftDesk UI state (and optionally macOS privacy grants) so you can
+# Resets ScreenSwoop UI state (and optionally macOS privacy grants) so you can
 # test the brand-new user onboarding and guided host setup flow locally.
 #
 # Usage:
@@ -9,9 +9,9 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-BUNDLE_ID="com.swiftdesk.app"
-BACKUP_PATH="${TMPDIR:-/tmp}/swiftdesk-defaults-backup.plist"
-APP_PATH="$ROOT/build/SwiftDesk.app"
+BUNDLE_ID="xyz.pan1c.remote"
+BACKUP_PATH="${TMPDIR:-/tmp}/screenswoop-defaults-backup.plist"
+APP_PATH="$ROOT/build/ScreenSwoop.app"
 
 MODE="reset"
 RESET_PERMISSIONS=1
@@ -31,10 +31,10 @@ for arg in "$@"; do
   esac
 done
 
-quit_swiftdesk() {
-  osascript -e 'tell application id "com.swiftdesk.app" to quit' >/dev/null 2>&1 || true
+quit_screenswoop() {
+  osascript -e 'tell application id "xyz.pan1c.remote" to quit' >/dev/null 2>&1 || true
   sleep 0.5
-  pkill -x SwiftDesk >/dev/null 2>&1 || true
+  pkill -x ScreenSwoop >/dev/null 2>&1 || true
 }
 
 if [[ "$MODE" == "restore" ]]; then
@@ -42,14 +42,14 @@ if [[ "$MODE" == "restore" ]]; then
     echo "No backup found at $BACKUP_PATH" >&2
     exit 1
   fi
-  quit_swiftdesk
+  quit_screenswoop
   defaults import "$BUNDLE_ID" "$BACKUP_PATH"
   echo "Restored defaults from $BACKUP_PATH"
   exit 0
 fi
 
-echo "==> Stopping SwiftDesk"
-quit_swiftdesk
+echo "==> Stopping ScreenSwoop"
+quit_screenswoop
 
 echo "==> Backing up current defaults to $BACKUP_PATH"
 defaults export "$BUNDLE_ID" "$BACKUP_PATH" >/dev/null 2>&1 || true
@@ -58,7 +58,6 @@ echo "==> Clearing onboarding & saved host state ($BUNDLE_ID)"
 for key in \
   onboardingCompleted \
   savedHosts.v1 \
-  savedHosts.migrated \
   peerID \
   homePage \
   hostSetup.expanded \
@@ -78,7 +77,7 @@ if [[ -d "$APP_PATH" ]]; then
   echo "==> Launching $APP_PATH"
   open "$APP_PATH"
 else
-  echo "Done. Build first with 'make build' then open build/SwiftDesk.app."
+  echo "Done. Build first with 'make build' then open build/ScreenSwoop.app."
 fi
 
 echo "Tip: run 'scripts/reset-fresh-user.sh --restore' to restore your previous saved Macs & UI defaults."

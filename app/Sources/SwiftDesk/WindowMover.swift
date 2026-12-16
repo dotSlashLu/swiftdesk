@@ -67,7 +67,7 @@ final class WindowMover {
             guard app.activationPolicy == .regular,
                   app.processIdentifier != ownPID,
                   app.bundleIdentifier != "com.apple.finder",
-                  !(app.bundleURL?.path.contains("SwiftDesk.app") ?? false)
+                  app.bundleIdentifier != Bundle.main.bundleIdentifier
             else { return nil }
             return (app.processIdentifier, app.localizedName ?? "?")
         }
@@ -198,7 +198,7 @@ final class WindowMover {
 
     private nonisolated static func writeLog(_ message: String) {
         let line = "\(Date()) WindowMover: \(message)\n"
-        let url = URL(fileURLWithPath: "/tmp/swiftdesk-windowmover.log")
+        let url = URL(fileURLWithPath: "/tmp/screenswoop-windowmover.log")
         if let handle = try? FileHandle(forWritingTo: url) {
             handle.seekToEndOfFile()
             handle.write(line.data(using: .utf8)!)

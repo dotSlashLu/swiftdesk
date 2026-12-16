@@ -16,7 +16,7 @@ public enum AuthHandshakeError: Error, Equatable, LocalizedError {
     public var errorDescription: String? {
         switch self {
         case .unsupportedProtocolVersion(let v):
-            return "Unsupported SwiftDesk protocol version \(v)."
+            return "Unsupported ScreenSwoop protocol version \(v)."
         case .invalidHostIdentity:
             return "Host cryptographic signature failed verification."
         case .unexpectedHostDeviceID(let expected, let actual):

@@ -1,0 +1,9 @@
+"ScreenSwoop" = "随屏";
+"ScreenSwoop Relay Server" = "随屏中转服务器";
+"Relay access token" = "中转访问令牌";
+"Session timed out while ScreenSwoop was in the background." = "随屏在后台运行时，会话已超时。";
+"Update ScreenSwoop on the Mac" = "请更新 Mac 上的随屏";
+"Configure your ScreenSwoop Relay server in Settings to connect by Device ID." = "请先在设置中配置随屏中转服务器，再通过设备 ID 连接。";
+"ScreenSwoop for iPad" = "随屏 iPad 版";
+"ScreenSwoop for iPhone" = "随屏 iPhone 版";
+"ScreenSwoop Mobile Display Diagnostics (Native QUIC + HEVC)" = "随屏移动端显示诊断（原生 QUIC + HEVC）";

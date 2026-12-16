@@ -128,7 +128,7 @@ public final class VirtualDisplayManager: @unchecked Sendable {
             display = existing
         } else {
             let descriptor = descriptorClass.init()
-            descriptor.setValue("SwiftDesk Adaptive Display", forKey: "name")
+            descriptor.setValue("ScreenSwoop Adaptive Display", forKey: "name")
             descriptor.setValue(NSNumber(value: 0x5344), forKey: "vendorID")
             descriptor.setValue(NSNumber(value: 0x0001), forKey: "productID")
             descriptor.setValue(NSNumber(value: 0x0001), forKey: "serialNum")

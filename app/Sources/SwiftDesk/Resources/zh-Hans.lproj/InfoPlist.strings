@@ -1,2 +1,5 @@
-"NSScreenCaptureUsageDescription" = "SwiftDesk 会与获得你授权的远程连接共享此 Mac 的屏幕。";
-"NSAppleEventsUsageDescription" = "SwiftDesk 使用 Apple 事件管理其辅助服务。";
+"CFBundleName" = "随屏";
+"CFBundleDisplayName" = "随屏";
+"NSLocalNetworkUsageDescription" = "随屏需要访问本地网络，以发现并连接你的 Mac。";
+"NSScreenCaptureUsageDescription" = "随屏会与获得你授权的远程连接共享此 Mac 的屏幕。";
+"NSAppleEventsUsageDescription" = "随屏使用 Apple 事件管理其辅助服务。";

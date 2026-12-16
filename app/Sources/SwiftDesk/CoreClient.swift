@@ -17,7 +17,7 @@ enum CoreError: LocalizedError {
     var message: LocalizedMessage {
         switch self {
         case .notConnected:
-            return "SwiftDesk engine is not running."
+            return "ScreenSwoop engine is not running."
         case .requestFailed(let detail):
             return LocalizedMessage(detail)
         }
@@ -316,7 +316,7 @@ final class CoreClient: ObservableObject {
 
     init() {
         let identityURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/SwiftDesk/device-identity.key")
+            .appendingPathComponent("Library/Application Support/ScreenSwoop/device-identity.key")
         self.identity = (try? DeviceIdentity.loadOrCreate(at: identityURL)) ?? DeviceIdentity()
         self.temporaryPassword = Self.generateTemporaryPassword()
     }
@@ -361,7 +361,7 @@ final class CoreClient: ObservableObject {
 
     static var coreLogURL: URL {
         FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/SwiftDesk/swiftdesk.log")
+            .appendingPathComponent("Library/Logs/ScreenSwoop/screenswoop.log")
     }
 
     func copyCoreLogToPasteboard() {
@@ -412,14 +412,14 @@ final class CoreClient: ObservableObject {
             if incomingEnabled && directEnabled {
                 await self.startHostServer()
             } else {
-                self.log("native SwiftDeskKit engine ready (hosting paused)")
+                self.log("native ScreenSwoop engine ready (hosting paused)")
             }
         }
     }
 
     func shutdownCore() {
         guard !isPreview else { return }
-        log("stopping native SwiftDeskKit engine")
+        log("stopping native ScreenSwoop engine")
         closeSession()
         bonjourBrowser?.stop()
         bonjourBrowser = nil
@@ -588,7 +588,7 @@ final class CoreClient: ObservableObject {
         let prefs = currentHostPreferences()
         let permanent = defaults.string(forKey: Keys.permanentPassword) ?? ""
         let updated = CoreStatus(
-            app: "SwiftDesk",
+            app: "ScreenSwoop",
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0",
             id: identity.deviceID,
             platform: "macOS",
@@ -739,7 +739,7 @@ final class CoreClient: ObservableObject {
         self.directAccessEnabled = directAccessEnabled
         self.directAccessPort = ""
         status = CoreStatus(
-            app: "SwiftDesk",
+            app: "ScreenSwoop",
             version: "0.1.0",
             id: "A4F9-2B1C-8E3D-7F01",
             platform: "macOS",
@@ -827,7 +827,7 @@ final class CoreClient: ObservableObject {
             return
         }
         guard connected else {
-            lastError = "SwiftDesk is disconnected. Open the app again to reconnect."
+            lastError = "ScreenSwoop is disconnected. Open the app again to reconnect."
             return
         }
 
@@ -894,7 +894,7 @@ final class CoreClient: ObservableObject {
                     discoveredID = bonjourMatch.deviceID
                 } else if looksLikeDeviceID(trimmedPeer) || forceRelay {
                     guard let relayCfg = self.configuredRelay() else {
-                        throw CoreError.requestFailed("Configure your SwiftDesk Relay server in Settings → Network to connect by Device ID.")
+                        throw CoreError.requestFailed("Configure your ScreenSwoop Relay server in Settings → Network to connect by Device ID.")
                     }
                     useRelayConfig = relayCfg
                 } else {
@@ -922,7 +922,7 @@ final class CoreClient: ObservableObject {
                     configuration: SwiftDeskClientConfiguration(
                         files: self.fileHandlers(for: newSessionID),
                         identity: self.identity,
-                        clientName: Host.current().localizedName ?? "SwiftDesk Mac",
+                        clientName: Host.current().localizedName ?? "ScreenSwoop Mac",
                         password: effectivePassword,
                         expectedHostDeviceID: discoveredID,
                         preferences: prefs

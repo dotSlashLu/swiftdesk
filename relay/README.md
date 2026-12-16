@@ -1,6 +1,6 @@
-# SwiftDesk Zero-Knowledge Relay
+# ScreenSwoop Zero-Knowledge Relay
 
-A lightweight, single-binary, zero-dependency Go relay server for SwiftDesk (Apache-2.0).
+A lightweight, single-binary, zero-dependency Go relay server for ScreenSwoop (Apache-2.0).
 
 ## Security Model
 

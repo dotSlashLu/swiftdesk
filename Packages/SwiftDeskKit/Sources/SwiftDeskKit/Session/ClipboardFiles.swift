@@ -105,7 +105,7 @@ private final class IncomingFiles {
         self.id = id
         self.entries = entries
         status = .init(incoming: true, name: entries[0].name, count: entries.count, completed: 0, totalBytes: total, bytes: 0)
-        directory = FileManager.default.temporaryDirectory.appendingPathComponent("SwiftDesk-" + UUID().uuidString)
+        directory = FileManager.default.temporaryDirectory.appendingPathComponent("ScreenSwoop-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
     }

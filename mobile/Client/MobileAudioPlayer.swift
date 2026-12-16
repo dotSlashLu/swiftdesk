@@ -4,7 +4,7 @@ import Foundation
 import OSLog
 import os
 
-private let audioLogger = Logger(subsystem: "com.swiftdesk.mobile", category: "audio")
+private let audioLogger = Logger(subsystem: "xyz.pan1c.remote", category: "audio")
 
 /// Ultra-low-latency Opus decoder and real-time CoreAudio player for iOS/iPadOS.
 /// Decodes raw Opus packets via Apple's AudioToolbox (`kAudioFormatOpus`) on a
@@ -18,7 +18,7 @@ final class MobileAudioPlayer: @unchecked Sendable {
     private static let declickMs = 5
 
     private let decodeQueue = DispatchQueue(
-        label: "com.swiftdesk.mobile.audio.decode",
+        label: "xyz.pan1c.remote.audio.decode",
         qos: .userInteractive
     )
     private let decodeQueueKey = DispatchSpecificKey<Void>()

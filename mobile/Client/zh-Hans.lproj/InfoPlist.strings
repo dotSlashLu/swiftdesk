@@ -1,0 +1,3 @@
+"CFBundleName" = "随屏";
+"CFBundleDisplayName" = "随屏";
+"NSLocalNetworkUsageDescription" = "随屏需要访问本地网络，以发现并连接你的 Mac。";

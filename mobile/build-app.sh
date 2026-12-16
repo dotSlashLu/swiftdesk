@@ -18,7 +18,7 @@ if [[ $# -gt 0 ]]; then shift; fi
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 output="$root/build/mobile"
-xcodegen generate --spec mobile/client.yml --project "$output"
-xcodebuild -project "$output/SwiftDeskMobile.xcodeproj" -scheme SwiftDesk -configuration Release \
+xcodegen generate --spec mobile/client.yml --project "$root/build"
+xcodebuild -project "$root/build/ScreenSwoopMobile.xcodeproj" -scheme ScreenSwoop -configuration Release \
   -destination "$destination" -derivedDataPath "$output/ClientDerivedData" \
   ${signing[@]+"${signing[@]}"} "$@" build

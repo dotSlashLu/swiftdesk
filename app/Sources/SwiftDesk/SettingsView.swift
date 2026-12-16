@@ -102,7 +102,7 @@ struct SettingsView: View {
                 BrandMark()
                     .frame(width: 34, height: 34)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("SwiftDesk")
+                    Text(l10n("ScreenSwoop"))
                         .font(DeskStyle.sectionTitle)
                     Text(l10n("Settings"))
                         .font(DeskStyle.detail)
@@ -226,7 +226,7 @@ struct SettingsView: View {
                 HStack {
                     Text(l10n("Access token")).frame(width: settingsLabelWidth, alignment: .leading)
                     ConnectionPasswordField(
-                        prompt: l10n("Optional — SWIFTDESK_RELAY_TOKEN"),
+                        prompt: l10n("Optional access token"),
                         text: $network.relayToken,
                         contentType: nil
                     )
@@ -565,7 +565,7 @@ struct SettingsView: View {
                     .resizable()
                     .frame(width: 64, height: 64)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("SwiftDesk")
+                    Text(l10n("ScreenSwoop"))
                         .font(.title3.weight(.semibold))
                     Text(l10n("A native macOS & iOS remote desktop built with Swift, Metal, VideoToolbox & QUIC."))
                         .foregroundStyle(.secondary)
@@ -579,7 +579,7 @@ struct SettingsView: View {
                     SettingsValueRow(l10n("Build"), value: build, monospaced: true)
                 }
                 SettingsDivider()
-                SettingsValueRow(l10n("Protocol"), value: "SwiftDesk QUIC v1 (HEVC + E2EE)", monospaced: true)
+                SettingsValueRow(l10n("Protocol"), value: "QUIC v1 (HEVC + E2EE)", monospaced: true)
                 SettingsDivider()
                 SettingsValueRow(l10n("License"), value: "Apache-2.0", monospaced: true)
                 SettingsDivider()
@@ -638,7 +638,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var networkApplyStatus: some View {
         if !core.connected {
-            Text(l10n("Not connected to the SwiftDesk core"))
+            Text(l10n("Not connected to the ScreenSwoop core"))
                 .font(DeskStyle.detail)
                 .foregroundStyle(.secondary)
         } else if let networkError {
@@ -672,7 +672,7 @@ private struct LaunchAtLoginToggle: View {
     @State private var errorMessage: String?
 
     var body: some View {
-        SettingsToggle(l10n("Open SwiftDesk at login"), isOn: Binding(
+        SettingsToggle(l10n("Open ScreenSwoop at login"), isOn: Binding(
             get: { status == .enabled },
             set: setEnabled
         ))

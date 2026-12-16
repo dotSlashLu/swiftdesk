@@ -74,7 +74,7 @@ public final class EphemeralTLSIdentity: @unchecked Sendable {
     }
     #endif
 
-    public static func generate(commonName: String = "SwiftDesk Host") throws -> EphemeralTLSIdentity {
+    public static func generate(commonName: String = "ScreenSwoop Host") throws -> EphemeralTLSIdentity {
         let p256Key = P256.Signing.PrivateKey()
         let certDER = try Self.makeSelfSignedCertificateDER(
             privateKey: p256Key,

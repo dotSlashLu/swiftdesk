@@ -62,7 +62,7 @@ enum SettingsSnapshot {
         let hosting = NSHostingView(rootView: content)
         hosting.frame = NSRect(x: 0, y: 0, width: width, height: height)
         let window = NSWindow(contentRect: hosting.frame, styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.title = "SwiftDesk Preview"
+        window.title = "ScreenSwoop Preview"
         window.appearance = NSAppearance(named: arguments.contains("--snapshot-dark") ? .darkAqua : .aqua)
         window.contentView = hosting
         window.makeKeyAndOrderFront(nil)

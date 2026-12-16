@@ -2,11 +2,11 @@
 import PackageDescription
 
 let package = Package(
-    name: "SwiftDesk",
+    name: "ScreenSwoop",
     defaultLocalization: "en",
     platforms: [.macOS(.v14)],
     products: [
-        .executable(name: "SwiftDesk", targets: ["SwiftDesk"])
+        .executable(name: "ScreenSwoop", targets: ["SwiftDesk"])
     ],
     dependencies: [
         .package(path: "../Packages/SwiftDeskKit")

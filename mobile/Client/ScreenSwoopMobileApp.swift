@@ -1,7 +1,7 @@
 import SwiftUI
 
 @main
-struct SwiftDeskMobileApp: App {
+struct ScreenSwoopMobileApp: App {
     var body: some Scene {
         WindowGroup { MobileRootView() }
     }
@@ -170,7 +170,7 @@ struct MobileRootView: View {
                 .scaledToFit()
                 .frame(width: 32, height: 32)
                 .accessibilityHidden(true)
-            Text("SwiftDesk")
+            Text("ScreenSwoop")
                 .font(.system(.headline, design: .rounded, weight: .semibold))
                 .layoutPriority(1)
         }

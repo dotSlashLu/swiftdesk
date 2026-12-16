@@ -40,11 +40,10 @@ final class SavedHostsTests: XCTestCase {
         XCTAssertEqual(hosts.matching("  OFFICE ", favoritesOnly: true).map(\.id), ["1"])
     }
 
-    func testLastUsedIDMigratesOnceAndRemovedHostStaysRemoved() async {
+    func testRemovedHostStaysRemovedAfterReload() async {
         withDefaults { defaults in
-            defaults.set(" 160 634 991 ", forKey: "peerID")
             let hosts = SavedHosts(defaults: defaults)
-            XCTAssertEqual(hosts.hosts.map(\.id), ["160634991"])
+            hosts.recordConnection(id: "160634991", hostname: "Studio", forceRelay: false)
             hosts.remove(hosts.hosts[0])
             XCTAssertTrue(SavedHosts(defaults: defaults).hosts.isEmpty)
         }

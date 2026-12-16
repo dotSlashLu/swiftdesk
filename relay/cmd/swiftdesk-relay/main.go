@@ -60,7 +60,7 @@ func main() {
 	defer stop()
 
 	go func() {
-		logger.Info("SwiftDesk zero-knowledge relay listening", "addr", *listenAddr, "tls", *tlsCert != "")
+		logger.Info("ScreenSwoop zero-knowledge relay listening", "addr", *listenAddr, "tls", *tlsCert != "")
 		var err error
 		if *tlsCert != "" && *tlsKey != "" {
 			err = httpServer.ListenAndServeTLS(*tlsCert, *tlsKey)
