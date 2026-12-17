@@ -609,17 +609,22 @@ struct SettingsView: View {
         pending.directAccessPort = network.trimmedDirectAccessPort
         savingNetwork = true
         networkError = nil
-        core.saveNetworkSettings(pending) { result in
+        core.saveNetworkSettings(pending, changingFrom: savedNetwork ?? pending) { result in
             savingNetwork = false
             switch result {
             case .success:
-                network = pending
-                savedNetwork = pending
+                // Reload so the UI reflects the merged settings (including any fields
+                // another ScreenSwoop app saved while this form was open).
+                loadNetworkSettings()
                 withAnimation(.easeOut(duration: 0.2)) { savedPulse = true }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
                     withAnimation(.easeIn(duration: 0.2)) { savedPulse = false }
                 }
             case .failure(let error):
+                if error as? NetworkSettingsSaveError == .conflict {
+                    // Pull the other app's newer Relay/LAN/Direct values into the form.
+                    loadNetworkSettings()
+                }
                 networkError = LocalizedMessage(error: error)
             }
         }

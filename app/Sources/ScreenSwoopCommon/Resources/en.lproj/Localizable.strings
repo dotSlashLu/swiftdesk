@@ -232,6 +232,8 @@
 "Name" = "Name";
 "Needs access" = "Needs access";
 "Network" = "Network";
+"Could not save network settings. Please try again." = "Could not save network settings. Please try again.";
+"Network settings were changed by another ScreenSwoop app. Review the latest values and apply again." = "Network settings were changed by another ScreenSwoop app. Review the latest values and apply again.";
 "Network Settings…" = "Network Settings…";
 "New permanent password" = "New permanent password";
 "No events yet. Connect to a peer to populate this log." = "No events yet. Connect to a peer to populate this log.";

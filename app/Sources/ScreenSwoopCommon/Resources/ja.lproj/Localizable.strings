@@ -232,6 +232,8 @@
 "Name" = "名前";
 "Needs access" = "許可が必要";
 "Network" = "ネットワーク";
+"Could not save network settings. Please try again." = "ネットワーク設定を保存できませんでした。もう一度お試しください。";
+"Network settings were changed by another ScreenSwoop app. Review the latest values and apply again." = "別のScreenSwoopアプリでネットワーク設定が変更されました。最新の設定を確認してから、もう一度適用してください。";
 "Network Settings…" = "ネットワーク設定…";
 "New permanent password" = "新しい固定パスワード";
 "No events yet. Connect to a peer to populate this log." = "イベントはまだありません。リモートデバイスに接続すると、ログが記録されます。";

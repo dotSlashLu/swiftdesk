@@ -233,7 +233,8 @@ struct HostSettingsWindowView: View {
     @State private var newPermanentPassword = ""
     @State private var passwordSaved = false
     @State private var networkDraft = NetworkSettings()
-    @State private var networkSaved = false
+    @State private var networkBaseline = NetworkSettings()
+    @State private var networkSaveOutcome: NetworkSettingsSaveOutcome?
 
     var body: some View {
         ScrollView {
@@ -418,6 +419,11 @@ struct HostSettingsWindowView: View {
                         Toggle(l10n("Discover Macs and advertise this Mac"), isOn: $networkDraft.lanDiscoveryEnabled)
                             .toggleStyle(.switch)
 
+                        if let error = networkSaveOutcome?.error {
+                            Label(l10n.message(LocalizedMessage(error: error)), systemImage: "exclamationmark.circle")
+                                .font(DeskStyle.detail).foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                         HStack {
                             if controller.relayConnected {
                                 Label(l10n("Relay connected"), systemImage: "checkmark.circle.fill")
@@ -425,14 +431,18 @@ struct HostSettingsWindowView: View {
                             } else if let err = controller.relayError {
                                 Label(err, systemImage: "exclamationmark.circle")
                                     .font(DeskStyle.detail).foregroundStyle(.orange)
-                            } else if networkSaved {
+                            } else if networkSaveOutcome == .applied {
                                 Label(l10n("Applied"), systemImage: "checkmark.circle.fill")
                                     .font(DeskStyle.detail).foregroundStyle(.green)
                             }
                             Spacer()
                             Button(l10n("Apply")) {
-                                controller.saveNetworkSettings(networkDraft)
-                                networkSaved = true
+                                let outcome = controller.saveNetworkSettings(networkDraft, changingFrom: networkBaseline)
+                                networkSaveOutcome = outcome
+                                if outcome != .unavailable {
+                                    networkDraft = controller.networkSettings
+                                    networkBaseline = controller.networkSettings
+                                }
                             }
                             .buttonStyle(.borderedProminent)
                             .disabled(!networkDraft.directAccessPortIsValid)
@@ -463,6 +473,8 @@ struct HostSettingsWindowView: View {
         .background(Color(nsColor: .windowBackgroundColor))
         .onAppear {
             networkDraft = controller.networkSettings
+            networkBaseline = controller.networkSettings
+            networkSaveOutcome = nil
             _ = controller.refreshPermissions()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in

@@ -419,6 +419,62 @@ final class HostCapabilitiesAndIntegrationTests: XCTestCase {
         )
         XCTAssertEqual(storeConflict, .conflict(peer: activePeer, reason: .fullHostAlreadyActive))
 
+        // 3b. Direct must not start on another port while Store Basic is already sharing:
+        // both apps share one Device ID, so two active hosts would fight over the Relay registration.
+        let activeStoreApp = DiscoveredScreenSwoopApp(
+            channel: .appStore,
+            bundleIdentifier: "xyz.pan1c.remote.store",
+            bundleURL: URL(fileURLWithPath: "/Applications/ScreenSwoop.app"),
+            isRunning: true,
+            runningPID: 4343,
+            trust: .verified(teamID: "TEAM123456")
+        )
+        let activeStoreStatus = LocalHostStatusSnapshot(
+            bundleIdentifier: "xyz.pan1c.remote.store",
+            channel: .appStore,
+            edition: .basic,
+            pid: 4343,
+            isSharing: true,
+            listeningPort: 24800,
+            activeSessionCount: 0,
+            bonjourAdvertising: false,
+            relayConfigured: false,
+            deviceID: "AAAA-BBBB-CCCC-DDDD",
+            capabilities: .basicDefault
+        )
+        let activeStorePeer = PeerHostOverview(app: activeStoreApp, status: activeStoreStatus)
+        let directVsStoreDifferentPort = HostOwnershipCoordinator.evaluateOwnership(
+            for: .direct,
+            desiredPort: 24850,
+            peers: [activeStorePeer]
+        )
+        XCTAssertEqual(directVsStoreDifferentPort, .conflict(peer: activeStorePeer, reason: .fullHostAlreadyActive))
+        let directVsStoreSamePort = HostOwnershipCoordinator.evaluateOwnership(
+            for: .direct,
+            desiredPort: 24800,
+            peers: [activeStorePeer]
+        )
+        XCTAssertEqual(directVsStoreSamePort, .conflict(peer: activeStorePeer, reason: .portInUse(24800)))
+        let directVsIdleStore = HostOwnershipCoordinator.evaluateOwnership(
+            for: .direct,
+            desiredPort: 24850,
+            peers: [PeerHostOverview(app: activeStoreApp,
+                                     status: LocalHostStatusSnapshot(
+                                        bundleIdentifier: "xyz.pan1c.remote.store",
+                                        channel: .appStore,
+                                        edition: .basic,
+                                        pid: 4343,
+                                        isSharing: false,
+                                        listeningPort: nil,
+                                        activeSessionCount: 0,
+                                        bonjourAdvertising: false,
+                                        relayConfigured: false,
+                                        deviceID: "AAAA-BBBB-CCCC-DDDD",
+                                        capabilities: .basicDefault
+                                     ))]
+        )
+        XCTAssertEqual(directVsIdleStore, .allowLocalHosting)
+
         // 4. Untrusted peer must be ignored
         let untrustedApp = DiscoveredScreenSwoopApp(
             channel: .standaloneHost,

@@ -232,6 +232,8 @@
 "Name" = "名称";
 "Needs access" = "需要权限";
 "Network" = "网络";
+"Could not save network settings. Please try again." = "无法保存网络设置，请重试。";
+"Network settings were changed by another ScreenSwoop app. Review the latest values and apply again." = "另一款随屏应用已更改网络设置。请检查最新设置后重新应用。";
 "Network Settings…" = "网络设置…";
 "New permanent password" = "新的固定密码";
 "No events yet. Connect to a peer to populate this log." = "暂无事件。连接远程设备后会生成日志。";

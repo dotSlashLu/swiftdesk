@@ -218,6 +218,7 @@ public final class CoreClient: ObservableObject {
     }
 
     var isTransferringHosting: Bool { host.handoff != .none }
+    var isDiscoveringLocalHosts: Bool { bonjourBrowser != nil }
     var trustedStandaloneHost: PeerHostOverview? { host.trustedStandaloneHost }
     var activeExternalFullHost: PeerHostOverview? { host.activePeerFullHost }
 
@@ -274,7 +275,11 @@ public final class CoreClient: ObservableObject {
         host = HostServiceController(profile: profile, defaults: defaults, fileHandlersBuilder: Self.hostFiles)
         hostChanges = host.objectWillChange.sink { [weak self] _ in
             self?.objectWillChange.send()
-            Task { @MainActor [weak self] in self?.refreshStatus() }
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.refreshStatus()
+                self.syncNetworkStateFromHost()
+            }
         }
     }
 
@@ -371,9 +376,30 @@ public final class CoreClient: ObservableObject {
         lastError = nil
         connected = true
         refreshDirectAccessState()
-        if host.networkSettings.lanDiscoveryEnabled { startBonjourBrowser() }
+        syncNetworkStateFromHost()
         refreshStatus()
         host.startLifecycle()
+    }
+
+    /// Keeps the client UI and LAN discovery browser in sync when another ScreenSwoop app
+    /// changes shared network settings (LAN discovery, Direct access toggle, or port).
+    private func syncNetworkStateFromHost() {
+        guard connected, !isPreview else { return }
+        let settings = host.networkSettings
+        if directAccessEnabled != settings.directAccessEnabled {
+            directAccessEnabled = settings.directAccessEnabled
+        }
+        let port = settings.trimmedDirectAccessPort
+        if directAccessPort != port {
+            directAccessPort = port
+        }
+        if settings.lanDiscoveryEnabled {
+            if bonjourBrowser == nil { startBonjourBrowser() }
+        } else if bonjourBrowser != nil {
+            bonjourBrowser?.stop()
+            bonjourBrowser = nil
+            discoveredHosts = []
+        }
     }
 
     func shutdownCore() async {
@@ -522,9 +548,9 @@ public final class CoreClient: ObservableObject {
     func setDirectAccessEnabled(_ enabled: Bool) {
         directAccessEnabled = enabled
         guard !isPreview else { return }
-        var settings = host.networkSettings
-        settings.directAccessEnabled = enabled
-        host.saveNetworkSettings(settings)
+        host.setDirectAccessEnabled(enabled)
+        directAccessEnabled = host.networkSettings.directAccessEnabled
+        directAccessPort = host.networkSettings.trimmedDirectAccessPort
         directAccessError = nil
     }
 
@@ -564,19 +590,28 @@ public final class CoreClient: ObservableObject {
         completion(.success(settings))
     }
 
-    func saveNetworkSettings(_ network: NetworkSettings, completion: @escaping (Result<Void, Error>) -> Void) {
-        host.saveNetworkSettings(network)
-        directAccessEnabled = network.directAccessEnabled
-        directAccessPort = network.trimmedDirectAccessPort
+    func saveNetworkSettings(
+        _ network: NetworkSettings,
+        changingFrom baseline: NetworkSettings,
+        completion: @escaping (Result<Void, Error>) -> Void
+    ) {
+        let outcome = host.saveNetworkSettings(network, changingFrom: baseline)
+        directAccessEnabled = host.networkSettings.directAccessEnabled
+        directAccessPort = host.networkSettings.trimmedDirectAccessPort
         directAccessError = nil
         lastError = nil
 
-        if network.lanDiscoveryEnabled {
-            startBonjourBrowser()
+        if host.networkSettings.lanDiscoveryEnabled {
+            if bonjourBrowser == nil { startBonjourBrowser() }
         } else {
             bonjourBrowser?.stop()
             bonjourBrowser = nil
             discoveredHosts = []
+        }
+
+        if let error = outcome.error {
+            completion(.failure(error))
+            return
         }
 
         Task { @MainActor in

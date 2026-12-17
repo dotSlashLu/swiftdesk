@@ -65,7 +65,8 @@ public enum HostOwnershipDecision: Sendable, Equatable {
     public enum ConflictReason: Sendable, Equatable {
         /// Another trusted ScreenSwoop app is actively sharing on the same UDP port.
         case portInUse(UInt16)
-        /// Standalone Host or Direct is actively providing full sharing while another app tried to start.
+        /// Another trusted ScreenSwoop host (Full or Store Basic) is actively sharing this Mac's
+        /// desktop, even on a different port, so a second host would collide on Bonjour and Relay.
         case fullHostAlreadyActive
     }
 }
@@ -147,6 +148,8 @@ public enum HostOwnershipCoordinator {
     }
 
     /// Evaluates whether `currentChannel` may safely start hosting on `desiredPort` given the observed peer apps.
+    /// All signed apps on one Mac share a single Device ID, so any other trusted app that is already
+    /// actively sharing is a conflict regardless of port: two hosts would fight over the Relay registration.
     public static func evaluateOwnership(
         for currentChannel: DistributionChannel,
         desiredPort: UInt16,
@@ -156,9 +159,7 @@ public enum HostOwnershipCoordinator {
             if let peerPort = peer.listeningPort, desiredPort != 0, peerPort == desiredPort {
                 return .conflict(peer: peer, reason: .portInUse(peerPort))
             }
-            if peer.app.channel == .standaloneHost || peer.app.channel == .direct {
-                return .conflict(peer: peer, reason: .fullHostAlreadyActive)
-            }
+            return .conflict(peer: peer, reason: .fullHostAlreadyActive)
         }
         return .allowLocalHosting
     }

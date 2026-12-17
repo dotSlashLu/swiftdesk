@@ -8,7 +8,7 @@ ScreenSwoop builds **three macOS products** plus **iOS / iPadOS Mobile** from on
 
 - **ScreenSwoop Direct** (`build/direct/ScreenSwoop.app`): Complete Client + Full Host (adaptive Retina virtual displays, remote keyboard/mouse injection, window relocation, lock-screen handling, audio, clipboard, file transfer), Developer ID signed & Apple notarized.
 - **ScreenSwoop Store** (`build/store/ScreenSwoop.app` / `ScreenSwoopStore.xcarchive`): Mac App Store edition running in **App Sandbox** with 100% Apple public APIs — full remote Client (including remote adaptive Retina when connecting to a Full Host) + built-in view-only Basic Host (`ScreenCaptureKit`), and safe read-only coordination with ScreenSwoop Host.
-- **ScreenSwoop Host** (`build/host/ScreenSwoop Host.app`): Standalone menu bar Full Host (Developer ID signed & Apple notarized) that runs independently with its own process, permissions, and identity.
+- **ScreenSwoop Host** (`build/host/ScreenSwoop Host.app`): Standalone menu bar Full Host (Developer ID signed & Apple notarized) that runs independently with its own process and permissions, while sharing the Mac's Device ID and host credentials with ScreenSwoop through the team-scoped App Group.
 - **ScreenSwoop Mobile** (`mobile/`): iOS 17+ / iPadOS 17+ SwiftUI + Metal viewer (depends only on `SwiftDeskCore` + `SwiftDeskClient`).
 
 ### Modular Core (`Packages/SwiftDeskKit`)

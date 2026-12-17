@@ -85,6 +85,35 @@ public struct NetworkSettings: Equatable, Sendable {
     }
 }
 
+public enum NetworkSettingsSaveOutcome: Equatable, Sendable {
+    case applied
+    /// Another app changed the Relay address/token pair since this form's baseline.
+    case conflict
+    case unavailable
+
+    public var error: NetworkSettingsSaveError? {
+        switch self {
+        case .applied: nil
+        case .conflict: .conflict
+        case .unavailable: .unavailable
+        }
+    }
+}
+
+public enum NetworkSettingsSaveError: LocalizedError, Sendable {
+    case conflict
+    case unavailable
+
+    public var errorDescription: String? {
+        switch self {
+        case .conflict:
+            "Network settings were changed by another ScreenSwoop app. Review the latest values and apply again."
+        case .unavailable:
+            "Could not save network settings. Please try again."
+        }
+    }
+}
+
 /// Reusable, distribution-agnostic host lifecycle controller shared by
 /// ScreenSwoop Direct, ScreenSwoop Store (Basic Host), and ScreenSwoop Host (Standalone).
 @MainActor
@@ -111,13 +140,17 @@ public final class HostServiceController: ObservableObject {
     public let identity: DeviceIdentity
 
     private let defaults: UserDefaults
+    private let sharedDefaults: UserDefaults
+    private let networkStore: NetworkSettingsStore
+    private var sharedSettingsObservers: [AnyCancellable] = []
     private var hostRuntime: any HostRuntime
     private var hostServer: SwiftDeskHost?
     private var lifecycleActive = false
     private var transition: Task<Void, Never>?
     private var revision: UInt64 = 0
     private var serverID: UUID?
-    private var displayLease: FullHostLease?
+    private var displayLease: AnyObject?
+    private var knownPermanentPassword: String
     private var statusTask: Task<Void, Never>?
     private var statusServer: LocalHostStatusServer?
     private var basicSuspended = false
@@ -127,20 +160,18 @@ public final class HostServiceController: ObservableObject {
     private let logger: (@Sendable (String) -> Void)?
 
     private enum Keys {
+        /// Per-app opt-in that drives Store ↔ Host handoff; never shared across apps.
         static let incomingEnabled = "native.host.incomingEnabled"
+        /// Host credentials and network settings shared by all macOS apps on this Mac.
         static let passwordMode = "native.host.passwordMode"
         static let permanentPassword = "native.host.permanentPassword"
-        static let directAccessEnabled = "native.network.directAccessEnabled"
-        static let directAccessPort = "native.network.directAccessPort"
-        static let lanDiscovery = "native.network.lanDiscovery"
-        static let relayServer = "native.network.relayServer"
-        static let relayToken = "native.network.relayToken"
         static let permissionPrefix = "native.host.perm."
     }
 
     public init(
         profile: AppDistributionProfile,
         defaults: UserDefaults = .standard,
+        sharedDefaults: UserDefaults? = nil,
         fileHandlersBuilder: ((@escaping @Sendable () -> Bool, @escaping @Sendable () -> Bool) -> FileTransferHandlers?)? = nil,
         logger: (@Sendable (String) -> Void)? = nil
     ) {
@@ -150,17 +181,60 @@ public final class HostServiceController: ObservableObject {
             self.showsHostMenu = !(store?.isRunning == true && store?.trust.isTrusted == true)
         }
         self.defaults = defaults
+        let shared = sharedDefaults ?? profile.sharedDefaults ?? defaults
+        self.sharedDefaults = shared
         self.fileHandlersBuilder = fileHandlersBuilder
         self.logger = logger
-        self.identity = (try? DeviceIdentity.loadOrCreate(at: profile.identityFileURL)) ?? DeviceIdentity()
+        self.identity = Self.loadIdentity(profile: profile)
         let runtime = profile.makeHostRuntime()
         self.hostRuntime = runtime
         self.permissionState = runtime.permissionState()
         self.hostCapabilities = runtime.currentCapabilities()
         self.temporaryPassword = Self.generateTemporaryPassword()
-        self.permanentPasswordSet = !(defaults.string(forKey: Keys.permanentPassword) ?? "").isEmpty
-        self.preferences = Self.readHostPreferences(defaults: defaults, defaultIncoming: profile.product.channel == .direct)
-        self.networkSettings = Self.readNetworkSettings(defaults: defaults)
+        let initialPermanentPassword = shared.string(forKey: Keys.permanentPassword) ?? ""
+        self.knownPermanentPassword = initialPermanentPassword
+        self.permanentPasswordSet = !initialPermanentPassword.isEmpty
+        self.preferences = Self.readHostPreferences(
+            localDefaults: defaults, sharedDefaults: shared,
+            defaultIncoming: profile.product.channel == .direct
+        )
+        self.networkStore = NetworkSettingsStore(
+            defaults: shared,
+            directory: profile.sharedIdentityDirectoryURL ?? profile.fallbackIdentityFileURL.deletingLastPathComponent()
+        )
+        self.networkSettings = networkStore.read()
+        observeSharedDefaults()
+    }
+
+    /// Observes the shared App Group defaults so credential, permission, and network edits made
+    /// by another ScreenSwoop app are applied while this app is running and hosting.
+    private func observeSharedDefaults() {
+        SharedHostSettingsSignal.startObserving()
+        let defaultsChanged = NotificationCenter.default.publisher(for: UserDefaults.didChangeNotification)
+            .map { _ in () }
+        let sharedSignal = NotificationCenter.default.publisher(for: .sharedHostSettingsDidChange)
+            .map { _ in () }
+        Publishers.Merge(defaultsChanged, sharedSignal)
+            .sink { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.applySharedSettingsIfNeeded()
+                }
+            }
+            .store(in: &sharedSettingsObservers)
+    }
+
+    private func applySharedSettingsIfNeeded() {
+        guard reloadSharedState() else { return }
+        guard lifecycleActive else { return }
+        reconcile()
+    }
+
+    /// Loads the single per-Mac identity from the App Group; ad-hoc builds use a per-app fallback file.
+    private static func loadIdentity(profile: AppDistributionProfile) -> DeviceIdentity {
+        if let directory = profile.sharedIdentityDirectoryURL {
+            return SharedDeviceIdentityStore.loadOrCreate(in: directory)
+        }
+        return (try? DeviceIdentity.loadOrCreate(at: profile.fallbackIdentityFileURL)) ?? DeviceIdentity()
     }
 
     public static func generateTemporaryPassword() -> String {
@@ -226,6 +300,7 @@ public final class HostServiceController: ObservableObject {
     // MainActor methods can interleave at every await. Serialize the entire stop/start
     // operation and discard stale requests, including starts racing a pause or quit.
     private func reconcile() {
+        reloadSharedState()
         revision &+= 1
         let requested = revision
         isTransitioning = true
@@ -273,11 +348,40 @@ public final class HostServiceController: ObservableObject {
     private func completeTransfer() {
         // A subsequent pause in the full app must not silently re-enable Basic.
         defaults.set(false, forKey: Keys.incomingEnabled)
-        preferences = Self.readHostPreferences(defaults: defaults, defaultIncoming: false)
+        preferences = Self.readHostPreferences(
+            localDefaults: defaults, sharedDefaults: sharedDefaults, defaultIncoming: false
+        )
         basicSuspended = false
         handoff = .none
         ownershipConflict = nil
         serviceError = nil
+    }
+
+    /// Picks up password, permission, and network edits made by another ScreenSwoop app on this Mac.
+    /// Returns true when any published setting changed.
+    @discardableResult
+    private func reloadSharedState() -> Bool {
+        var changed = false
+        let permanentPassword = sharedDefaults.string(forKey: Keys.permanentPassword) ?? ""
+        if permanentPassword != knownPermanentPassword {
+            knownPermanentPassword = permanentPassword
+            permanentPasswordSet = !permanentPassword.isEmpty
+            changed = true
+        }
+        let network = networkStore.read()
+        if network != networkSettings {
+            networkSettings = network
+            changed = true
+        }
+        let updated = Self.readHostPreferences(
+            localDefaults: defaults, sharedDefaults: sharedDefaults,
+            defaultIncoming: profile.product.channel == .direct
+        )
+        if updated != preferences {
+            preferences = updated
+            changed = true
+        }
+        return changed
     }
 
     public func refreshPeerHosts() async {
@@ -346,10 +450,16 @@ public final class HostServiceController: ObservableObject {
                     LocalizedMessage(String(port))
                 )
             case .fullHostAlreadyActive:
-                serviceError = LocalizedMessage(
-                    "Full sharing is already active in %@.",
-                    LocalizedMessage(peer.app.channel == .standaloneHost ? "ScreenSwoop Host" : "ScreenSwoop")
-                )
+                if peer.app.channel == .appStore {
+                    serviceError = LocalizedMessage(
+                        "ScreenSwoop is already sharing this Mac. Stop sharing there first."
+                    )
+                } else {
+                    serviceError = LocalizedMessage(
+                        "Full sharing is already active in %@.",
+                        LocalizedMessage(peer.app.channel == .standaloneHost ? "ScreenSwoop Host" : "ScreenSwoop")
+                    )
+                }
             }
             logger?("host start deferred due to peer ownership conflict: \(reason)")
             return
@@ -357,13 +467,11 @@ public final class HostServiceController: ObservableObject {
         ownershipConflict = nil
 
         let runtime = profile.makeHostRuntime()
-        if runtime.edition == .full {
-            do {
-                displayLease = try FullHostLease()
-            } catch {
-                serviceError = LocalizedMessage(error: error)
-                return
-            }
+        do {
+            displayLease = try claimHostLease(runtime: runtime)
+        } catch {
+            serviceError = LocalizedMessage(error: error)
+            return
         }
         let id = UUID()
         serverID = id
@@ -446,6 +554,19 @@ public final class HostServiceController: ObservableObject {
         }
     }
 
+    /// One exclusive lease per Mac covers all host editions, including the sandboxed Store
+    /// Basic host, so concurrent starts cannot both pass peer discovery and bind.
+    private func claimHostLease(runtime: any HostRuntime) throws -> AnyObject {
+        if let directory = profile.sharedIdentityDirectoryURL {
+            return try SharedHostLease(directory: directory)
+        }
+        if runtime.edition == .full {
+            return try FullHostLease()
+        }
+        let fallbackDirectory = profile.fallbackIdentityFileURL.deletingLastPathComponent()
+        return try SharedHostLease(directory: fallbackDirectory, fileName: "basic-host.lock")
+    }
+
     private func stopHost() async {
         serverID = nil
         serviceError = nil
@@ -466,19 +587,25 @@ public final class HostServiceController: ObservableObject {
     }
 
     private func reloadPolicy() {
-        preferences = Self.readHostPreferences(defaults: defaults, defaultIncoming: profile.product.channel == .direct)
+        preferences = Self.readHostPreferences(
+            localDefaults: defaults, sharedDefaults: sharedDefaults,
+            defaultIncoming: profile.product.channel == .direct
+        )
         reconcile()
     }
 
     public func setPasswordMode(_ mode: HostPasswordMode) {
-        defaults.set(mode.rawValue, forKey: Keys.passwordMode)
+        sharedDefaults.set(mode.rawValue, forKey: Keys.passwordMode)
         reloadPolicy()
+        SharedHostSettingsSignal.post()
     }
 
     public func setPermanentPassword(_ password: String) {
-        defaults.set(password, forKey: Keys.permanentPassword)
+        sharedDefaults.set(password, forKey: Keys.permanentPassword)
+        knownPermanentPassword = password
         permanentPasswordSet = !password.isEmpty
         reconcile()
+        SharedHostSettingsSignal.post()
     }
 
     public func regenerateTemporaryPassword() {
@@ -487,18 +614,29 @@ public final class HostServiceController: ObservableObject {
     }
 
     public func setPermission(_ permission: IncomingPermission, enabled: Bool) {
-        defaults.set(enabled, forKey: Keys.permissionPrefix + permission.rawValue)
+        sharedDefaults.set(enabled, forKey: Keys.permissionPrefix + permission.rawValue)
         reloadPolicy()
+        SharedHostSettingsSignal.post()
     }
 
-    public func saveNetworkSettings(_ settings: NetworkSettings) {
-        defaults.set(settings.relay.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.relayServer)
-        defaults.set(settings.relayToken.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.relayToken)
-        defaults.set(settings.directAccessEnabled, forKey: Keys.directAccessEnabled)
-        defaults.set(settings.trimmedDirectAccessPort, forKey: Keys.directAccessPort)
-        defaults.set(settings.lanDiscoveryEnabled, forKey: Keys.lanDiscovery)
-        networkSettings = Self.readNetworkSettings(defaults: defaults)
+    /// Applies a single-field change without touching settings other ScreenSwoop apps may have saved.
+    public func setDirectAccessEnabled(_ enabled: Bool) {
+        networkStore.setDirectAccessEnabled(enabled)
         reconcile()
+        SharedHostSettingsSignal.post()
+    }
+
+    /// Writes only fields changed against `baseline`. Relay address and token are treated as one
+    /// credential pair: they are written together, and a concurrent edit of either by another app
+    /// is reported as `.conflict` instead of producing a mismatched server/token combination.
+    @discardableResult
+    public func saveNetworkSettings(_ settings: NetworkSettings, changingFrom baseline: NetworkSettings) -> NetworkSettingsSaveOutcome {
+        let outcome = networkStore.save(settings, changingFrom: baseline)
+        // A conflict may be our first observation of another app's change. Apply it to
+        // the listener before a notification or poll can mistake it for an applied value.
+        applySharedSettingsIfNeeded()
+        if outcome == .applied { SharedHostSettingsSignal.post() }
+        return outcome
     }
 
     public func disconnectSession(_ id: UUID) {
@@ -518,7 +656,7 @@ public final class HostServiceController: ObservableObject {
     // MARK: - Private
 
     private func currentHostPassword() -> String {
-        let permanent = defaults.string(forKey: Keys.permanentPassword) ?? ""
+        let permanent = sharedDefaults.string(forKey: Keys.permanentPassword) ?? ""
         switch preferences.passwordMode {
         case .permanent:
             return permanent.isEmpty ? temporaryPassword : permanent
@@ -569,29 +707,24 @@ public final class HostServiceController: ObservableObject {
                 let interval: Duration = self?.handoff != HostHandoff.none ? .milliseconds(400) : .seconds(2)
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
+                // Fallback for shared-settings changes if the defaults notification was missed.
+                if self.reloadSharedState(), self.lifecycleActive {
+                    self.reconcile()
+                    continue
+                }
                 await self.refreshPeerHosts()
             }
         }
     }
 
-    private static func readHostPreferences(defaults: UserDefaults, defaultIncoming: Bool) -> HostPreferences {
-        let incoming = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? defaultIncoming
-        let mode = HostPasswordMode(rawValue: defaults.string(forKey: Keys.passwordMode) ?? "") ?? .both
+    private static func readHostPreferences(localDefaults: UserDefaults, sharedDefaults: UserDefaults, defaultIncoming: Bool) -> HostPreferences {
+        let incoming = localDefaults.object(forKey: Keys.incomingEnabled) as? Bool ?? defaultIncoming
+        let mode = HostPasswordMode(rawValue: sharedDefaults.string(forKey: Keys.passwordMode) ?? "") ?? .both
         var perms: [String: Bool] = [:]
         for perm in IncomingPermission.allCases {
-            perms[perm.rawValue] = defaults.object(forKey: Keys.permissionPrefix + perm.rawValue) as? Bool ?? true
+            perms[perm.rawValue] = sharedDefaults.object(forKey: Keys.permissionPrefix + perm.rawValue) as? Bool ?? true
         }
         return HostPreferences(incomingEnabled: incoming, passwordMode: mode, permissions: perms)
-    }
-
-    private static func readNetworkSettings(defaults: UserDefaults) -> NetworkSettings {
-        NetworkSettings(
-            relay: defaults.string(forKey: Keys.relayServer) ?? "",
-            relayToken: defaults.string(forKey: Keys.relayToken) ?? "",
-            directAccessEnabled: defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true,
-            directAccessPort: defaults.string(forKey: Keys.directAccessPort) ?? "",
-            lanDiscoveryEnabled: defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
-        )
     }
 }
 

@@ -15,6 +15,7 @@ public final class AppDistributionProfile: @unchecked Sendable {
     public let identityRelativePath: String
     public let logRelativePath: String
     public let keychainService: String
+    public let appGroupIdentifier: String?
     public let bundleIdentifiers: ScreenSwoopBundleIdentifiers
     public let entitlements: any PurchaseEntitlements
     public let hostHelpURL: URL
@@ -28,6 +29,7 @@ public final class AppDistributionProfile: @unchecked Sendable {
         identityRelativePath: String,
         logRelativePath: String,
         keychainService: String,
+        appGroupIdentifier: String? = ScreenSwoopAppGroup.identifier(),
         bundleIdentifiers: ScreenSwoopBundleIdentifiers = .default,
         entitlements: any PurchaseEntitlements = DefaultPurchaseEntitlements.freeAndSelfHosted,
         hostHelpURL: URL = URL(string: "https://github.com/pan1c/swiftdesk#screenswoop-host")!,
@@ -39,6 +41,7 @@ public final class AppDistributionProfile: @unchecked Sendable {
         self.identityRelativePath = identityRelativePath
         self.logRelativePath = logRelativePath
         self.keychainService = keychainService
+        self.appGroupIdentifier = appGroupIdentifier
         self.bundleIdentifiers = bundleIdentifiers
         self.entitlements = entitlements
         self.hostHelpURL = hostHelpURL
@@ -46,7 +49,21 @@ public final class AppDistributionProfile: @unchecked Sendable {
         self.relaunchApp = relaunchApp
     }
 
-    public var identityFileURL: URL {
+    /// Team-scoped App Group container URL (`<TeamID>.screenswoop`) shared by Store, Direct, and Standalone Host.
+    /// `nil` for ad-hoc builds without the App Group entitlement.
+    public var sharedIdentityDirectoryURL: URL? {
+        guard let appGroupIdentifier, !appGroupIdentifier.isEmpty else { return nil }
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroupIdentifier)
+    }
+
+    /// Shared defaults domain for host credentials and network settings. `incomingEnabled` stays per-app.
+    public var sharedDefaults: UserDefaults? {
+        guard let appGroupIdentifier, !appGroupIdentifier.isEmpty else { return nil }
+        return UserDefaults(suiteName: appGroupIdentifier)
+    }
+
+    /// Fallback identity location for ad-hoc builds without the App Group entitlement.
+    public var fallbackIdentityFileURL: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support")
         return base.appendingPathComponent(identityRelativePath)
@@ -81,6 +98,7 @@ public final class AppDistributionProfile: @unchecked Sendable {
             identityRelativePath: channel == .standaloneHost ? "ScreenSwoopHost/device-identity.key" : "ScreenSwoop/device-identity.key",
             logRelativePath: channel == .standaloneHost ? "ScreenSwoopHost/screenswoop-host.log" : "ScreenSwoop/screenswoop.log",
             keychainService: channel == .appStore ? "xyz.pan1c.remote.store.connection" : "xyz.pan1c.remote.connection",
+            appGroupIdentifier: nil,
             makeHostRuntime: {
                 FrameSourceHostRuntime(
                     frameSource: SyntheticFrameSource(width: 1280, height: 720, scaleFactor: 2.0),
