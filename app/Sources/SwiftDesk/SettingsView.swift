@@ -1,4 +1,5 @@
 import AppKit
+import ScreenSwoopCommon
 import ServiceManagement
 import SwiftUI
 
@@ -455,12 +456,19 @@ struct SettingsView: View {
         }
     }
 
+    private var configurableIncomingPermissions: [IncomingPermission] {
+        if core.localHostEdition == .basic {
+            return [.audio, .clipboard]
+        }
+        return IncomingPermission.allCases
+    }
+
     private var permissionsPane: some View {
         VStack(alignment: .leading, spacing: 16) {
             if core.status?.hostPreferences != nil {
                 SettingsCard(l10n("Incoming session permissions")) {
                     VStack(alignment: .leading, spacing: 10) {
-                        ForEach(IncomingPermission.allCases, id: \.self) { permission in
+                        ForEach(configurableIncomingPermissions, id: \.self) { permission in
                             HStack {
                                 Text(l10n(permission.title)).accessibilityHidden(true)
                                 Spacer(minLength: 16)
@@ -584,6 +592,12 @@ struct SettingsView: View {
                 SettingsValueRow(l10n("License"), value: "Apache-2.0", monospaced: true)
                 SettingsDivider()
                 SettingsValueRow(l10n("Platform"), value: core.status?.platform ?? "macOS", monospaced: true)
+                SettingsDivider()
+                SettingsValueRow(
+                    l10n("Edition"),
+                    value: core.profile.product.channel == .appStore ? "Mac App Store (Sandboxed)" : "Direct (Full Host)",
+                    monospaced: true
+                )
             }
         }
     }
@@ -664,63 +678,6 @@ struct SettingsView: View {
 }
 
 // MARK: - Components
-
-private struct LaunchAtLoginToggle: View {
-    let service: SMAppService?
-    @Environment(\.l10n) private var l10n
-    @State private var status: SMAppService.Status = .notRegistered
-    @State private var errorMessage: String?
-
-    var body: some View {
-        SettingsToggle(l10n("Open ScreenSwoop at login"), isOn: Binding(
-            get: { status == .enabled },
-            set: setEnabled
-        ))
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .onAppear(perform: refresh)
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refresh()
-        }
-
-        if status == .requiresApproval {
-            Button(l10n("Manage in System Settings…"), action: SMAppService.openSystemSettingsLoginItems)
-                .buttonStyle(.link)
-                .font(DeskStyle.detail)
-                .padding(.top, 6)
-        } else if let errorMessage {
-            Text(l10n("Couldn’t update the login item. %@", errorMessage))
-                .font(DeskStyle.detail)
-                .foregroundStyle(.orange)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.top, 6)
-        }
-    }
-
-    private func refresh() {
-        status = service?.status ?? .notRegistered
-        errorMessage = nil
-    }
-
-    private func setEnabled(_ enabled: Bool) {
-        guard let service else { return }
-        refresh()
-        guard enabled != (status == .enabled) else { return }
-        if status == .requiresApproval {
-            SMAppService.openSystemSettingsLoginItems()
-            return
-        }
-        do {
-            if enabled {
-                try service.register()
-            } else {
-                try service.unregister()
-            }
-        } catch {
-            errorMessage = error.localizedDescription
-        }
-        status = service.status
-    }
-}
 
 private struct SettingsCard<Content: View>: View {
     let title: String

@@ -6,7 +6,8 @@ import CoreGraphics
 import CoreVideo
 import Network
 import OSLog
-import SwiftDeskKit
+import SwiftDeskClient
+import SwiftDeskCore
 import UIKit
 import VideoToolbox
 
@@ -169,8 +170,11 @@ final class MobileSession: ObservableObject {
     @Published private(set) var liveFPS: Int = 0
     @Published private(set) var rttMs: Int?
     @Published private(set) var discoveredHosts: [DiscoveredHost] = []
-    private(set) var supportsAdaptiveDisplay = true
-    private(set) var fitAvailable = true
+    @Published private(set) var supportsAdaptiveDisplay = false
+    @Published private(set) var fitAvailable = false
+    @Published private(set) var supportsHiDPI = false
+    @Published private(set) var supportsDisplaySwitching = true
+    @Published private(set) var remoteHostEdition: HostEdition = .full
     private(set) var lastDisplayAction: DisplayAction?
     private(set) var latestFrame: MobileFrame?
     let frames = PassthroughSubject<MobileFrame, Never>()
@@ -475,10 +479,17 @@ final class MobileSession: ObservableObject {
                 self.reconnectAttempt = 0
                 self.suspendedAt = nil
                 if !info.hostName.isEmpty { self.name = info.hostName }
-                self.inputAllowed = info.negotiated.inputAllowed ?? true
-                self.audioAllowed = true
-                self.supportsAdaptiveDisplay = true
-                self.fitAvailable = true
+                let caps = info.hostCapabilities
+                self.remoteHostEdition = caps.edition
+                self.inputAllowed = caps.remoteInput
+                self.audioAllowed = caps.systemAudio
+                if !caps.systemAudio {
+                    self.audioEnabled = false
+                }
+                self.supportsAdaptiveDisplay = caps.adaptiveDisplay
+                self.fitAvailable = caps.adaptiveDisplay
+                self.supportsHiDPI = caps.hiDPI
+                self.supportsDisplaySwitching = caps.displaySwitching
                 self.transport = viaRelay ? "Relay (E2EE)" : "QUIC (Direct)"
                 self.secured = true
 
@@ -683,8 +694,11 @@ final class MobileSession: ObservableObject {
         audioAllowed = true
         audioEnabled = true
         supportsFocus = false
-        supportsAdaptiveDisplay = true
-        fitAvailable = true
+        supportsAdaptiveDisplay = false
+        fitAvailable = false
+        supportsHiDPI = false
+        supportsDisplaySwitching = true
+        remoteHostEdition = .full
         transport = "QUIC (Direct)"
         secured = true
         liveFPS = 0

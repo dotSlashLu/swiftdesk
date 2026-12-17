@@ -5,6 +5,10 @@ import CoreMedia
 import CoreVideo
 import Foundation
 import XCTest
+@testable import SwiftDeskCore
+@testable import SwiftDeskClient
+@testable import SwiftDeskHostCore
+@testable import SwiftDeskHostFull
 @testable import SwiftDeskKit
 
 final class EndToEndSessionTests: XCTestCase {

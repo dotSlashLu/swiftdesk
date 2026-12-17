@@ -1,5 +1,5 @@
 import SwiftUI
-import SwiftDeskKit
+import SwiftDeskCore
 import XCTest
 @testable import ScreenSwoop
 

@@ -5,6 +5,8 @@
 import Carbon
 import CoreGraphics
 import XCTest
+@testable import SwiftDeskCore
+@testable import SwiftDeskHostFull
 @testable import SwiftDeskKit
 
 final class LockScreenKeyboardTests: XCTestCase {

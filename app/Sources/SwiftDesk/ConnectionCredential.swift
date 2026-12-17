@@ -1,10 +1,11 @@
 import Foundation
+import ScreenSwoopCommon
 import Security
 
 /// Stores a remembered connection password alongside the verified host identity
 /// so reconnects to reassigned network addresses never replay credentials to a different Mac.
 struct ConnectionCredential: Codable, Equatable {
-    static let defaultService = "xyz.pan1c.remote.connection"
+    static var defaultService: String { AppDistribution.current.keychainService }
 
     let password: String
     let hostDeviceID: String

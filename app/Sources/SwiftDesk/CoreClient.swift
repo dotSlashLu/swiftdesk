@@ -2,15 +2,18 @@
 // Licensed under the Apache License, Version 2.0
 
 import AppKit
-import ApplicationServices
 import Combine
 import CoreGraphics
 import CoreVideo
 import Foundation
 import Network
-import SwiftDeskKit
+@_exported import ScreenSwoopCommon
+import SwiftDeskClient
+import SwiftDeskCore
+import SwiftDeskHostCore
+import SwiftDeskHostIntegration
 
-enum CoreError: LocalizedError {
+enum CoreError: LocalizedError, LocalizedMessageConvertible {
     case notConnected
     case requestFailed(String)
 
@@ -22,6 +25,8 @@ enum CoreError: LocalizedError {
             return LocalizedMessage(detail)
         }
     }
+
+    var localizedMessage: LocalizedMessage { message }
 
     var errorDescription: String? {
         message.description
@@ -53,63 +58,6 @@ struct CoreStatus: Equatable {
 enum RemoteAudioPreference {
     static let storageKey = "defaultRemoteAudioEnabled"
     static let defaultValue = true
-}
-
-enum HostPasswordMode: String, CaseIterable {
-    case both, temporary, permanent
-
-    var title: String {
-        switch self {
-        case .both: "Temporary or permanent"
-        case .temporary: "Temporary only"
-        case .permanent: "Permanent only"
-        }
-    }
-}
-
-enum IncomingPermission: String, CaseIterable {
-    case keyboard = "enable-keyboard"
-    case clipboard = "enable-clipboard"
-    case audio = "enable-audio"
-    case fileTransfer = "enable-file-transfer"
-    case camera = "enable-camera"
-    case portForwarding = "enable-tunnel"
-
-    var title: String {
-        switch self {
-        case .keyboard: "Keyboard and mouse"
-        case .clipboard: "Clipboard sync"
-        case .audio: "Remote audio"
-        case .fileTransfer: "File transfer"
-        case .camera: "Camera access"
-        case .portForwarding: "Port forwarding"
-        }
-    }
-}
-
-struct HostPreferences: Equatable {
-    let incomingEnabled: Bool
-    let passwordMode: HostPasswordMode
-    let permissions: [String: Bool]
-}
-
-struct NetworkSettings: Equatable {
-    static let defaultDirectAccessPort = Int(SwiftDeskProtocol.defaultPort)
-
-    var relay = ""
-    var relayToken = ""
-    var directAccessEnabled = true
-    var directAccessPort = ""
-    var lanDiscoveryEnabled = false
-
-    var trimmedDirectAccessPort: String {
-        directAccessPort.trimmingCharacters(in: .whitespacesAndNewlines)
-    }
-
-    var directAccessPortIsValid: Bool {
-        let port = trimmedDirectAccessPort
-        return port.isEmpty || (UInt16(port) ?? 0) > 0
-    }
 }
 
 struct PeerDisplay: Equatable, Identifiable {
@@ -211,8 +159,17 @@ struct VideoFrame {
 
 /// Native in-process engine coordinator powered by `SwiftDeskKit` (QUIC + CryptoKit + VideoToolbox + ScreenCaptureKit).
 @MainActor
-final class CoreClient: ObservableObject {
-    static let shared = CoreClient()
+public final class CoreClient: ObservableObject {
+    public static let shared = CoreClient()
+
+    public var virtualDisplayStatusForMover: (virtualDisplayID: String, singleDisplay: Bool)? {
+        guard let status else { return nil }
+        return (status.virtualDisplayID, status.singleDisplay)
+    }
+
+    public func requestStatusRefresh() {
+        refreshStatus()
+    }
 
     @Published private(set) var connected = false
     @Published private(set) var status: CoreStatus?
@@ -223,8 +180,8 @@ final class CoreClient: ObservableObject {
     @Published private(set) var connectionState: String = "idle"
     @Published private(set) var sessionQuality = SessionQuality()
     @Published private(set) var lastError: LocalizedMessage?
-    @Published private(set) var connectingToCore = false
-    @Published private(set) var hostServiceError: LocalizedMessage?
+    var connectingToCore: Bool { host.isTransitioning }
+    var hostServiceError: LocalizedMessage? { host.serviceError }
     @Published private(set) var savingHostPreference = false
     @Published private(set) var hostPreferenceError: LocalizedMessage?
     @Published private(set) var directAccessEnabled: Bool?
@@ -243,10 +200,26 @@ final class CoreClient: ObservableObject {
     @Published private(set) var remoteDisplayState: RemoteDisplayState?
     @Published private(set) var displayError: LocalizedMessage?
     @Published private(set) var peerSupportsAdaptiveDisplay = false
+    @Published private(set) var peerSupportsHiDPI = false
+    @Published private(set) var peerSupportsDisplaySwitching = true
+    @Published private(set) var peerHostEdition: HostEdition = .full
     @Published private(set) var peerHostname = ""
     @Published private(set) var logLines: [String] = []
     @Published private(set) var discoveredHosts: [DiscoveredHost] = []
+    private let host: HostServiceController
+    private var hostChanges: AnyCancellable?
+    var localHostCapabilities: HostCapabilities { host.hostCapabilities }
     var isPreview = false
+
+    let profile: AppDistributionProfile
+
+    var localHostEdition: HostEdition {
+        profile.product.embeddedHostEdition ?? .basic
+    }
+
+    var isTransferringHosting: Bool { host.handoff != .none }
+    var trustedStandaloneHost: PeerHostOverview? { host.trustedStandaloneHost }
+    var activeExternalFullHost: PeerHostOverview? { host.activePeerFullHost }
 
     var hasRemoteSession: Bool { sessionID != nil || connectionState == "connecting" }
 
@@ -271,12 +244,7 @@ final class CoreClient: ObservableObject {
 
     // MARK: - Native SwiftDeskKit Engine State
 
-    private let defaults = UserDefaults.standard
-    private let identity: DeviceIdentity
-    private var hostServer: SwiftDeskHost?
-    private var hostCaptureEngine: ScreenCaptureEngine?
-    private let inputInjector = InputInjector()
-    private let hostClipboard = SystemClipboardBridge()
+    private var identity: DeviceIdentity { host.identity }
     private var browserGeneration = UUID()
     private var bonjourBrowser: BonjourHostBrowser?
 
@@ -287,7 +255,6 @@ final class CoreClient: ObservableObject {
     private var firstFrameTask: Task<Void, Never>?
     private var connectTask: Task<Void, Never>?
 
-    private var temporaryPassword: String
     private var displayRequestID = 0
     private var frameSequence: UInt32 = 0
     private var framesInSecond = 0
@@ -296,35 +263,46 @@ final class CoreClient: ObservableObject {
     private var sessionTransport: LocalizedMessage?
     private var clipboardSequence: UInt64 = 0
 
-    private enum Keys {
-        static let incomingEnabled = "native.host.incomingEnabled"
-        static let passwordMode = "native.host.passwordMode"
-        static let permanentPassword = "native.host.permanentPassword"
-        static let directAccessEnabled = "native.network.directAccessEnabled"
-        static let directAccessPort = "native.network.directAccessPort"
-        static let lanDiscovery = "native.network.lanDiscovery"
-        static let relayServer = "native.network.relayServer"
-        static let relayToken = "native.network.relayToken"
-        static let permissionPrefix = "native.host.perm."
-    }
-
     private static let logTime: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm:ss.SSS"
         return formatter
     }()
 
-    init() {
-        let identityURL = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Application Support/ScreenSwoop/device-identity.key")
-        self.identity = (try? DeviceIdentity.loadOrCreate(at: identityURL)) ?? DeviceIdentity()
-        self.temporaryPassword = Self.generateTemporaryPassword()
+    init(profile: AppDistributionProfile = AppDistribution.current, defaults: UserDefaults = .standard) {
+        self.profile = profile
+        host = HostServiceController(profile: profile, defaults: defaults, fileHandlersBuilder: Self.hostFiles)
+        hostChanges = host.objectWillChange.sink { [weak self] _ in
+            self?.objectWillChange.send()
+            Task { @MainActor [weak self] in self?.refreshStatus() }
+        }
     }
 
-    private static func generateTemporaryPassword() -> String {
-        let chars = Array("23456789ABCDEFGHJKLMNPQRSTUVWXYZ")
-        let bytes = AuthHandshake.randomBytes(6)
-        return String(bytes.map { chars[Int($0) % chars.count] })
+    private static func hostFiles(
+        allowFiles: @escaping @Sendable () -> Bool,
+        allowKeyboard: @escaping @Sendable () -> Bool
+    ) -> FileTransferHandlers? {
+        FileTransferHandlers(
+            allowed: allowFiles,
+            receive: { ClipboardPolicy.writeFiles($0, to: .general) },
+            copiedFiles: {
+                guard allowKeyboard() else { return Task { [] } }
+                let before = NSPasteboard.general.changeCount
+                return Task { @MainActor in
+                    for _ in 0..<15 {
+                        try? await Task.sleep(for: .milliseconds(50))
+                        guard !Task.isCancelled else { return [] }
+                        if NSPasteboard.general.changeCount != before {
+                            if case .files(let paths) = ClipboardPolicy.inspect(pasteboard: .general) {
+                                return paths.map { URL(fileURLWithPath: $0) }
+                            }
+                            break
+                        }
+                    }
+                    return []
+                }
+            }
+        )
     }
 
     // MARK: - Logging
@@ -360,8 +338,7 @@ final class CoreClient: ObservableObject {
     }
 
     static var coreLogURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/ScreenSwoop/screenswoop.log")
+        AppDistribution.current.logFileURL
     }
 
     func copyCoreLogToPasteboard() {
@@ -390,50 +367,29 @@ final class CoreClient: ObservableObject {
 
     func connect() {
         guard !isPreview else { return }
-        guard !connected, !connectingToCore else { return }
-        connectingToCore = true
-        hostServiceError = nil
+        guard !connected else { return }
         lastError = nil
-
-        let incomingEnabled = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
-        let directEnabled = defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true
-        let lanEnabled = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
-        directAccessEnabled = directEnabled
-        directAccessPort = defaults.string(forKey: Keys.directAccessPort) ?? ""
-
-        if lanEnabled {
-            startBonjourBrowser()
-        }
-
-        Task { @MainActor in
-            defer { self.connectingToCore = false }
-            self.connected = true
-            self.publishStatus(hostRunning: false)
-            if incomingEnabled && directEnabled {
-                await self.startHostServer()
-            } else {
-                self.log("native ScreenSwoop engine ready (hosting paused)")
-            }
-        }
+        connected = true
+        refreshDirectAccessState()
+        if host.networkSettings.lanDiscoveryEnabled { startBonjourBrowser() }
+        refreshStatus()
+        host.startLifecycle()
     }
 
-    func shutdownCore() {
+    func shutdownCore() async {
         guard !isPreview else { return }
-        log("stopping native ScreenSwoop engine")
+        connected = false
         closeSession()
         bonjourBrowser?.stop()
         bonjourBrowser = nil
         discoveredHosts = []
-        let host = hostServer
-        hostServer = nil
-        Task { await host?.stop() }
-        connected = false
+        await host.stopLifecycle()
     }
 
-    func refreshStatus() {
-        guard connected, !isPreview else { return }
-        publishStatus(hostRunning: hostServer != nil)
-    }
+    func refreshPeerLocalHosts() async { await host.refreshPeerHosts() }
+    func openPeerHostApp(_ peer: PeerHostOverview) { host.openTrustedPeerHost(peer) }
+    func disconnectHostSession(_ id: UUID) { host.disconnectSession(id) }
+    func disconnectAllHostSessions() { host.disconnectAllSessions() }
 
     private func startBonjourBrowser() {
         bonjourBrowser?.stop()
@@ -451,153 +407,24 @@ final class CoreClient: ObservableObject {
     }
 
     private func configuredRelay() -> RelayServerConfiguration? {
-        let host = (defaults.string(forKey: Keys.relayServer) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let token = (defaults.string(forKey: Keys.relayToken) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        return RelayServerConfiguration(userInput: host, authToken: token)
+        let settings = host.networkSettings
+        return SelfHostedRelayProvider(serverInput: settings.relay, authToken: settings.relayToken).resolveRelayConfiguration()
     }
 
-    private func startHostServer() async {
-        await stopHostServer()
-        let portString = (defaults.string(forKey: Keys.directAccessPort) ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-        let desiredPort = UInt16(portString) ?? SwiftDeskProtocol.defaultPort
-        let lanDiscovery = defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
-        let effectivePassword = currentHostPassword()
-        let relayConfig = configuredRelay()
-
-        let capture = ScreenCaptureEngine()
-        let injector = inputInjector
-        capture.onActiveDisplayChanged = { [weak self] displayID in
-            injector.setActiveDisplay(displayID)
-            let bounds = CGDisplayBounds(displayID)
-            Task { @MainActor in
-                self?.log("host active display=\(displayID) bounds=\(Int(bounds.origin.x)),\(Int(bounds.origin.y)) \(Int(bounds.width))x\(Int(bounds.height))")
-            }
-        }
-        hostCaptureEngine = capture
-        let clipboard = hostClipboard
-        let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
-
-        let permissions = currentHostPreferences().permissions
-        let injectInput: @Sendable (RemoteInputEvent) -> Void = { injector.inject($0) }
-        let allowFiles = permissions[IncomingPermission.clipboard.rawValue] == true &&
-            permissions[IncomingPermission.fileTransfer.rawValue] == true
-        let files = FileTransferHandlers(
-            allowed: { [weak self] in
-                let prefs = self?.currentHostPreferences().permissions
-                return prefs?[IncomingPermission.clipboard.rawValue] == true &&
-                    prefs?[IncomingPermission.fileTransfer.rawValue] == true
-            },
-            receive: { ClipboardPolicy.writeFiles($0, to: .general) },
-            copiedFiles: {
-                guard permissions[IncomingPermission.keyboard.rawValue] == true else { return Task { [] } }
-                let before = NSPasteboard.general.changeCount
-                return Task { @MainActor in
-                    for _ in 0..<15 {
-                        try? await Task.sleep(for: .milliseconds(50))
-                        guard !Task.isCancelled else { return [] }
-                        if NSPasteboard.general.changeCount != before {
-                            if case .files(let paths) = ClipboardPolicy.inspect(pasteboard: .general) {
-                                return paths.map { URL(fileURLWithPath: $0) }
-                            }
-                            break
-                        }
-                    }
-                    return []
-                }
-            }
-        )
-        let host = SwiftDeskHost(
-            configuration: SwiftDeskHostConfiguration(
-                files: allowFiles ? files : nil,
-                identity: identity,
-                hostName: hostName,
-                port: desiredPort,
-                password: effectivePassword,
-                advertiseBonjour: lanDiscovery,
-                lockScreenOnDisconnect: true,
-                relay: relayConfig,
-                onRelayStatusChange: { [weak self] online, err in
-                    Task { @MainActor in
-                        if online {
-                            self?.log("relay connected (\(relayConfig?.baseURL.absoluteString ?? "")) as \(self?.identity.deviceID ?? "")")
-                        } else if let err {
-                            self?.log("relay status: \(err)")
-                        }
-                    }
-                },
-                frameSource: capture,
-                onInputEvent: permissions[IncomingPermission.keyboard.rawValue] == true ? injectInput : nil,
-                onClipboard: { payload in
-                    if permissions[IncomingPermission.clipboard.rawValue] == true { clipboard.applyRemotePayload(payload) }
-                }
-            )
-        )
-
-        do {
-            let boundPort = try await host.start()
-            hostServer = host
-            hostServiceError = nil
-            publishStatus(hostRunning: true)
-            let relayNote = relayConfig.map { " + relay \($0.baseURL.absoluteString)" } ?? ""
-            let ax = InputInjector.hasAccessibilityPermission()
-            let post = InputInjector.hasPostEventPermission()
-            let scr = ScreenCaptureEngine.hasScreenRecordingPermission()
-            log("native QUIC host listening on UDP port \(boundPort)\(relayNote) (ID \(identity.deviceID), perm scr=\(scr) ax=\(ax) post=\(post))")
-        } catch {
-            hostServer = nil
-            hostServiceError = LocalizedMessage(error: error)
-            publishStatus(hostRunning: false)
-            log("failed to start QUIC host: \(error.localizedDescription)")
-        }
-    }
-
-    private func stopHostServer() async {
-        let current = hostServer
-        hostServer = nil
-        if let current {
-            await current.stop()
-        }
-        publishStatus(hostRunning: false)
-    }
-
-    private func currentHostPassword() -> String {
-        let mode = HostPasswordMode(rawValue: defaults.string(forKey: Keys.passwordMode) ?? "") ?? .both
-        let permanent = defaults.string(forKey: Keys.permanentPassword) ?? ""
-        switch mode {
-        case .permanent:
-            return permanent.isEmpty ? temporaryPassword : permanent
-        case .temporary:
-            return temporaryPassword
-        case .both:
-            return permanent.isEmpty ? temporaryPassword : permanent
-        }
-    }
-
-    private func currentHostPreferences() -> HostPreferences {
-        let incoming = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
-        let mode = HostPasswordMode(rawValue: defaults.string(forKey: Keys.passwordMode) ?? "") ?? .both
-        var perms: [String: Bool] = [:]
-        for perm in IncomingPermission.allCases {
-            let key = Keys.permissionPrefix + perm.rawValue
-            perms[perm.rawValue] = defaults.object(forKey: key) as? Bool ?? true
-        }
-        return HostPreferences(incomingEnabled: incoming, passwordMode: mode, permissions: perms)
-    }
-
-    private func publishStatus(hostRunning: Bool) {
-        let prefs = currentHostPreferences()
-        let permanent = defaults.string(forKey: Keys.permanentPassword) ?? ""
+    func refreshStatus() {
+        guard connected, !isPreview else { return }
+        let prefs = host.preferences
         let updated = CoreStatus(
             app: "ScreenSwoop",
             version: Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.1.0",
             id: identity.deviceID,
             platform: "macOS",
-            hostRunning: hostRunning && prefs.incomingEnabled,
+            hostRunning: host.isRunning && prefs.incomingEnabled,
             screenLocked: false,
             singleDisplay: false,
             virtualDisplayID: "",
-            temporaryPassword: temporaryPassword,
-            permanentPasswordSet: !permanent.isEmpty,
+            temporaryPassword: host.temporaryPassword,
+            permanentPasswordSet: host.permanentPasswordSet,
             approveMode: prefs.passwordMode.rawValue,
             hostPreferences: prefs
         )
@@ -607,19 +434,15 @@ final class CoreClient: ObservableObject {
     // MARK: - Host Settings & Permissions
 
     func setPermanentPassword(_ password: String, completion: ((Bool) -> Void)? = nil) {
-        defaults.set(password, forKey: Keys.permanentPassword)
-        publishStatus(hostRunning: hostServer != nil)
-        Task { @MainActor in
-            if hostServer != nil {
-                await startHostServer()
-            }
+        host.setPermanentPassword(password)
+        Task {
+            await host.waitForTransition()
             completion?(true)
         }
     }
 
     func usePasswordApproval(completion: @escaping (Bool) -> Void) {
-        defaults.set(HostPasswordMode.both.rawValue, forKey: Keys.passwordMode)
-        publishStatus(hostRunning: hostServer != nil)
+        host.setPasswordMode(.both)
         completion(true)
     }
 
@@ -627,31 +450,33 @@ final class CoreClient: ObservableObject {
         requesting permission: HostPermission? = nil,
         completion: @escaping (Result<HostPermissionSnapshot, Error>) -> Void
     ) {
-        func snapshot() -> HostPermissionSnapshot {
+        func makeSnapshot(_ state: HostPermissionState) -> HostPermissionSnapshot {
             HostPermissionSnapshot(
-                screenRecording: ScreenCaptureEngine.hasScreenRecordingPermission(),
-                accessibility: InputInjector.hasAccessibilityPermission(),
-                inputControl: InputInjector.hasPostEventPermission()
+                screenRecording: state.screenRecording,
+                accessibility: state.accessibility,
+                inputControl: state.postEvents
             )
         }
+        let state: HostPermissionState
         if let permission {
             switch permission {
             case .screenRecording:
-                _ = ScreenCaptureEngine.requestScreenRecordingPermission()
+                state = host.requestPermission(.screenRecording)
             case .accessibility:
-                switch snapshot().nextInputRequest {
+                let current = makeSnapshot(host.refreshPermissions())
+                switch current.nextInputRequest {
                 case .postEvents:
-                    _ = CGRequestPostEventAccess()
+                    state = host.requestPermission(.postEvents)
                 case .appControl:
-                    let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true] as CFDictionary
-                    _ = AXIsProcessTrustedWithOptions(options)
+                    state = host.requestPermission(.accessibility)
                 case nil:
-                    break
+                    state = host.refreshPermissions()
                 }
             }
+        } else {
+            state = host.refreshPermissions()
         }
-
-        completion(.success(snapshot()))
+        completion(.success(makeSnapshot(state)))
     }
 
     func setHostPreference(_ name: String, value: Any) {
@@ -659,35 +484,17 @@ final class CoreClient: ObservableObject {
         savingHostPreference = true
         hostPreferenceError = nil
         if name == "incoming_enabled", let enabled = value as? Bool {
-            defaults.set(enabled, forKey: Keys.incomingEnabled)
-            Task { @MainActor in
-                let directEnabled = defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true
-                if enabled && directEnabled {
-                    await startHostServer()
-                } else {
-                    await stopHostServer()
-                }
-                savingHostPreference = false
-            }
-            return
+            host.setIncomingEnabled(enabled)
+        } else if name == "password_mode", let raw = value as? String, let mode = HostPasswordMode(rawValue: raw) {
+            host.setPasswordMode(mode)
+        } else if let permission = IncomingPermission(rawValue: name), let enabled = value as? Bool {
+            host.setPermission(permission, enabled: enabled)
         }
-        if name == "password_mode", let mode = value as? String {
-            defaults.set(mode, forKey: Keys.passwordMode)
-            publishStatus(hostRunning: hostServer != nil)
-            Task { @MainActor in
-                if hostServer != nil { await startHostServer() }
-                savingHostPreference = false
-            }
-            return
+        refreshStatus()
+        Task {
+            await host.waitForTransition()
+            savingHostPreference = false
         }
-        if let boolVal = value as? Bool {
-            defaults.set(boolVal, forKey: Keys.permissionPrefix + name)
-            if hostServer != nil {
-                Task { @MainActor in await startHostServer() }
-            }
-            publishStatus(hostRunning: hostServer != nil)
-        }
-        savingHostPreference = false
     }
 
     func setIncomingEnabled(_ enabled: Bool) {
@@ -708,26 +515,17 @@ final class CoreClient: ObservableObject {
 
     func refreshDirectAccessState() {
         guard connected, !isPreview else { return }
-        directAccessEnabled = defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true
-        directAccessPort = defaults.string(forKey: Keys.directAccessPort) ?? ""
+        directAccessEnabled = host.networkSettings.directAccessEnabled
+        directAccessPort = host.networkSettings.trimmedDirectAccessPort
     }
 
     func setDirectAccessEnabled(_ enabled: Bool) {
-        if isPreview {
-            directAccessEnabled = enabled
-            return
-        }
-        defaults.set(enabled, forKey: Keys.directAccessEnabled)
         directAccessEnabled = enabled
+        guard !isPreview else { return }
+        var settings = host.networkSettings
+        settings.directAccessEnabled = enabled
+        host.saveNetworkSettings(settings)
         directAccessError = nil
-        Task { @MainActor in
-            let incoming = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
-            if enabled && incoming {
-                await startHostServer()
-            } else {
-                await stopHostServer()
-            }
-        }
     }
 
     func usePreviewStatus(
@@ -759,15 +557,7 @@ final class CoreClient: ObservableObject {
     }
 
     func loadNetworkSettings(completion: @escaping (Result<NetworkSettings, Error>) -> Void) {
-        let relayStr = defaults.string(forKey: Keys.relayServer) ?? ""
-        let tokenStr = defaults.string(forKey: Keys.relayToken) ?? ""
-        let settings = NetworkSettings(
-            relay: relayStr,
-            relayToken: tokenStr,
-            directAccessEnabled: defaults.object(forKey: Keys.directAccessEnabled) as? Bool ?? true,
-            directAccessPort: defaults.string(forKey: Keys.directAccessPort) ?? "",
-            lanDiscoveryEnabled: defaults.object(forKey: Keys.lanDiscovery) as? Bool ?? false
-        )
+        let settings = host.networkSettings
         directAccessEnabled = settings.directAccessEnabled
         directAccessPort = settings.trimmedDirectAccessPort
         directAccessError = nil
@@ -775,13 +565,7 @@ final class CoreClient: ObservableObject {
     }
 
     func saveNetworkSettings(_ network: NetworkSettings, completion: @escaping (Result<Void, Error>) -> Void) {
-        let chosenRelay = network.relay.trimmingCharacters(in: .whitespacesAndNewlines)
-        defaults.set(chosenRelay, forKey: Keys.relayServer)
-        defaults.set(network.relayToken.trimmingCharacters(in: .whitespacesAndNewlines), forKey: Keys.relayToken)
-        defaults.set(network.directAccessEnabled, forKey: Keys.directAccessEnabled)
-        defaults.set(network.trimmedDirectAccessPort, forKey: Keys.directAccessPort)
-        defaults.set(network.lanDiscoveryEnabled, forKey: Keys.lanDiscovery)
-
+        host.saveNetworkSettings(network)
         directAccessEnabled = network.directAccessEnabled
         directAccessPort = network.trimmedDirectAccessPort
         directAccessError = nil
@@ -796,12 +580,7 @@ final class CoreClient: ObservableObject {
         }
 
         Task { @MainActor in
-            let incoming = defaults.object(forKey: Keys.incomingEnabled) as? Bool ?? true
-            if network.directAccessEnabled && incoming {
-                await startHostServer()
-            } else {
-                await stopHostServer()
-            }
+            await host.waitForTransition()
             log("network settings saved")
             completion(.success(()))
         }
@@ -986,10 +765,20 @@ final class CoreClient: ObservableObject {
                 }
 
                 self.activeClient = client
-                self.remoteInputAllowed = info.negotiated.inputAllowed ?? true
-                self.remoteFileTransferAllowed = info.negotiated.fileTransferAccepted == true
+                let remoteCaps = info.hostCapabilities
+                self.peerHostEdition = remoteCaps.edition
+                self.remoteInputAllowed = remoteCaps.remoteInput
+                self.remoteAudioAllowed = remoteCaps.systemAudio
+                if !remoteCaps.systemAudio {
+                    self.sessionAudioEnabled = false
+                    self.audioPlayer.muted = true
+                }
+                self.remoteClipboardAllowed = remoteCaps.clipboard
+                self.remoteFileTransferAllowed = remoteCaps.fileTransfer
                 self.peerHostname = info.hostName
-                self.peerSupportsAdaptiveDisplay = true
+                self.peerSupportsAdaptiveDisplay = remoteCaps.adaptiveDisplay
+                self.peerSupportsHiDPI = remoteCaps.hiDPI
+                self.peerSupportsDisplaySwitching = remoteCaps.displaySwitching
                 self.applyDisplayList(info.displays)
                 let transport = LocalizedMessage(isRelayPath ? "connected · Relay (E2EE)" : "connected · QUIC (direct)")
                 self.sessionTransport = transport
@@ -1090,6 +879,9 @@ final class CoreClient: ObservableObject {
         sessionQuality = SessionQuality()
         displays = []
         peerSupportsAdaptiveDisplay = false
+        peerSupportsHiDPI = false
+        peerSupportsDisplaySwitching = true
+        peerHostEdition = .full
         peerHostname = ""
         remoteDisplayState = nil
         displayError = nil
@@ -1152,10 +944,11 @@ final class CoreClient: ObservableObject {
     }
 
     /// Preview/test helper to mark a session connected without opening a network socket.
-    func simulatePreviewSessionConnected(session id: UUID) {
+    func simulatePreviewSessionConnected(session id: UUID, adaptiveDisplay: Bool = true) {
         sessionID = id
         sessionReady = true
-        peerSupportsAdaptiveDisplay = true
+        peerSupportsAdaptiveDisplay = adaptiveDisplay
+        peerSupportsHiDPI = adaptiveDisplay
         connectionState = "connected"
     }
 

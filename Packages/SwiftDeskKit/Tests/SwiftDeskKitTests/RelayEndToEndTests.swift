@@ -3,6 +3,9 @@
 
 import Foundation
 import XCTest
+@testable import SwiftDeskCore
+@testable import SwiftDeskClient
+@testable import SwiftDeskHostCore
 @testable import SwiftDeskKit
 
 final class RelayEndToEndTests: XCTestCase {

@@ -65,6 +65,10 @@ struct SessionControlsView: View {
                             Text("· View Only")
                                 .foregroundStyle(.orange)
                         }
+                        if session.remoteHostEdition == .basic {
+                            Text("· Basic Host")
+                                .foregroundStyle(.secondary)
+                        }
                     }
                     .font(.caption.weight(.medium))
                     .foregroundStyle(.secondary)
@@ -212,41 +216,48 @@ struct SessionControlsView: View {
                                     .disabled(!session.inputAllowed || layout.locked || busy)
                             }
 
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack {
-                                    Text("Retina HiDPI")
-                                        .font(.caption.weight(.medium))
-                                        .foregroundStyle(.secondary)
-                                    Spacer()
-                                    if layout.activeDisplay?.isRetina == true {
-                                        Text("2× Active")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(MobileTheme.accent)
-                                    }
-                                }
-                                HStack(spacing: 6) {
-                                    ForEach(MobileHiDPIMode.allCases) { mode in
-                                        let selected = prefs.hiDPIMode == mode
-                                        Button {
-                                            withAnimation(.snappy(duration: 0.18)) { prefs.hiDPIMode = mode }
-                                        } label: {
-                                            Text(mode.title)
-                                                .font(.caption.weight(.semibold))
-                                                .foregroundStyle(selected ? .white : .secondary)
-                                                .frame(maxWidth: .infinity)
-                                                .frame(height: 32)
-                                                .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
-                                                            in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                            if session.supportsHiDPI {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    HStack {
+                                        Text("Retina HiDPI")
+                                            .font(.caption.weight(.medium))
+                                            .foregroundStyle(.secondary)
+                                        Spacer()
+                                        if layout.activeDisplay?.isRetina == true {
+                                            Text("2× Active")
+                                                .font(.caption2.weight(.semibold))
+                                                .foregroundStyle(MobileTheme.accent)
                                         }
-                                        .buttonStyle(.plain)
                                     }
+                                    HStack(spacing: 6) {
+                                        ForEach(MobileHiDPIMode.allCases) { mode in
+                                            let selected = prefs.hiDPIMode == mode
+                                            Button {
+                                                withAnimation(.snappy(duration: 0.18)) { prefs.hiDPIMode = mode }
+                                            } label: {
+                                                Text(mode.title)
+                                                    .font(.caption.weight(.semibold))
+                                                    .foregroundStyle(selected ? .white : .secondary)
+                                                    .frame(maxWidth: .infinity)
+                                                    .frame(height: 32)
+                                                    .background(selected ? MobileTheme.action : MobileTheme.fieldFill,
+                                                                in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                                            }
+                                            .buttonStyle(.plain)
+                                        }
+                                    }
+                                    .disabled(!session.inputAllowed || layout.locked || busy)
                                 }
-                                .disabled(!session.inputAllowed || layout.locked || busy)
                             }
                         }
                         .padding(.horizontal, 2)
                         .padding(.top, 2)
                     }
+                } else {
+                    Label("Adaptive virtual displays are not supported by this host.", systemImage: "display")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
 
                 if layout.isFitted && screens.isEmpty {

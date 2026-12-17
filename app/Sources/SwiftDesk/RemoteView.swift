@@ -1,21 +1,24 @@
 import AppKit
 import ApplicationServices
 import Carbon.HIToolbox
+import ScreenSwoopCommon
 import SwiftUI
 
 enum SystemShortcutCaptureAccess {
     /// Active `CGEventTap` interception requires Accessibility (`.cgSessionEventTap`)
-    /// or Input Monitoring / Accessibility (`.cghidEventTap`). Checking any of these
-    /// avoids prompting ungranted Macs while never blocking Accessibility-only Macs.
+    /// or Input Monitoring / Accessibility (`.cghidEventTap`), and is disabled in sandboxed Store builds.
     static var canAttemptEventTap: Bool {
-        AXIsProcessTrusted() || CGPreflightListenEventAccess() || CGPreflightPostEventAccess()
+        guard AppDistribution.current.product.supportsSystemShortcutEventTap else { return false }
+        return AXIsProcessTrusted() || CGPreflightListenEventAccess() || CGPreflightPostEventAccess()
     }
 
     static var canSuppressSymbolicHotKeys: Bool {
-        AXIsProcessTrusted()
+        guard AppDistribution.current.product.supportsSystemShortcutEventTap else { return false }
+        return AXIsProcessTrusted()
     }
 
     static func requestAccess() -> Bool {
+        guard AppDistribution.current.product.supportsSystemShortcutEventTap else { return false }
         let promptKey = "AXTrustedCheckOptionPrompt" as CFString
         let options = [promptKey: kCFBooleanTrue!] as CFDictionary
         let axGranted = AXIsProcessTrustedWithOptions(options)

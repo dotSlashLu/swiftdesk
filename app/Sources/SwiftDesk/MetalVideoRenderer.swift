@@ -2,7 +2,7 @@ import AppKit
 import CoreVideo
 import Metal
 import QuartzCore
-import SwiftDeskKit
+import SwiftDeskCore
 
 /// Hardware-accelerated Metal renderer for remote desktop frames.
 ///

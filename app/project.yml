@@ -1,0 +1,115 @@
+name: ScreenSwoopStore
+options:
+  deploymentTarget:
+    macOS: "14.0"
+  bundleIdPrefix: xyz.pan1c.remote
+packages:
+  SwiftDeskKit:
+    path: ../Packages/SwiftDeskKit
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    ENABLE_APP_SANDBOX: YES
+    ENABLE_DEBUG_DYLIB: NO
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+targets:
+  ScreenSwoopCommon:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/ScreenSwoopCommon
+        excludes:
+          - Resources/**
+    dependencies:
+      - package: SwiftDeskKit
+        product: SwiftDeskCore
+      - package: SwiftDeskKit
+        product: SwiftDeskHostCore
+      - package: SwiftDeskKit
+        product: SwiftDeskHostIntegration
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: ScreenSwoopCommon
+        DEFINES_MODULE: YES
+
+  SwiftDesk:
+    type: library.static
+    platform: macOS
+    sources:
+      - path: Sources/SwiftDesk
+    dependencies:
+      - target: ScreenSwoopCommon
+      - package: SwiftDeskKit
+        product: SwiftDeskCore
+      - package: SwiftDeskKit
+        product: SwiftDeskClient
+      - package: SwiftDeskKit
+        product: SwiftDeskHostCore
+      - package: SwiftDeskKit
+        product: SwiftDeskHostIntegration
+    settings:
+      base:
+        PRODUCT_MODULE_NAME: SwiftDesk
+        DEFINES_MODULE: YES
+
+  ScreenSwoopStore:
+    type: application
+    platform: macOS
+    sources:
+      - path: Sources/ScreenSwoopStore
+      - path: Sources/ScreenSwoopCommon/Resources/AppIcon.icns
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/BrandMark.pdf
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/MenuBarIcon.pdf
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/en.lproj
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/zh-Hans.lproj
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/zh-Hant.lproj
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/ja.lproj
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/de.lproj
+        buildPhase: resources
+      - path: Sources/ScreenSwoopCommon/Resources/fr.lproj
+        buildPhase: resources
+      - path: ../LICENSE
+        buildPhase: resources
+    dependencies:
+      - target: ScreenSwoopCommon
+      - target: SwiftDesk
+      - package: SwiftDeskKit
+        product: SwiftDeskCore
+      - package: SwiftDeskKit
+        product: SwiftDeskClient
+      - package: SwiftDeskKit
+        product: SwiftDeskHostCore
+      - package: SwiftDeskKit
+        product: SwiftDeskHostBasic
+      - package: SwiftDeskKit
+        product: SwiftDeskHostIntegration
+    settings:
+      base:
+        PRODUCT_NAME: ScreenSwoop
+        PRODUCT_BUNDLE_IDENTIFIER: xyz.pan1c.remote.store
+        CODE_SIGN_ENTITLEMENTS: ../../app/Configs/Store.entitlements
+        INFOPLIST_FILE: ../../app/Configs/Store-Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+        ENABLE_APP_SANDBOX: YES
+        ENABLE_HARDENED_RUNTIME: YES
+        COMBINE_HIDPI_IMAGES: YES
+        LD_RUNPATH_SEARCH_PATHS: "@executable_path/../Frameworks"
+        SWIFT_EMIT_LOC_STRINGS: NO
+
+schemes:
+  ScreenSwoopStore:
+    build:
+      targets:
+        ScreenSwoopStore: all
+    archive:
+      config: Release

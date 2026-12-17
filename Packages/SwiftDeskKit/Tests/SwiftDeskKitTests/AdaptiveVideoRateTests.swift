@@ -1,4 +1,5 @@
 import XCTest
+@testable import SwiftDeskCore
 @testable import SwiftDeskKit
 
 final class AdaptiveVideoRateTests: XCTestCase {

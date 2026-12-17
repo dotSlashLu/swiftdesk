@@ -18,7 +18,7 @@ struct SavedHost: Codable, Equatable, Identifiable {
 
 /// Only device metadata lives here. Connection passwords are stored in macOS Keychain via `ConnectionCredential`.
 @MainActor
-final class SavedHosts: ObservableObject {
+public final class SavedHosts: ObservableObject {
     @Published private(set) var hosts: [SavedHost]
     private let defaults: UserDefaults?
     private static let storageKey = "savedHosts.v1"

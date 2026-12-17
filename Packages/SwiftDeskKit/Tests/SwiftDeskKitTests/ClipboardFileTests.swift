@@ -1,5 +1,8 @@
 import Foundation
 import XCTest
+@testable import SwiftDeskCore
+@testable import SwiftDeskClient
+@testable import SwiftDeskHostCore
 @testable import SwiftDeskKit
 
 private let fixture = Data(repeating: 0x5A, count: 1_300_001)

@@ -18,6 +18,9 @@ targets:
       - KeyboardProbe/RemoteViewport.swift
     dependencies:
       - package: SwiftDeskKit
+        product: SwiftDeskCore
+      - package: SwiftDeskKit
+        product: SwiftDeskClient
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: xyz.pan1c.remote

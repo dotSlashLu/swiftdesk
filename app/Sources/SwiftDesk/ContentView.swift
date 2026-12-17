@@ -256,7 +256,12 @@ struct ContentView: View {
                 core.setFPS(effectiveTargetFPS())
                 core.setImageQuality(imageQuality)
                 clipboard.attach(to: core)
-                requestViewport(immediate: true)
+                if core.peerSupportsAdaptiveDisplay {
+                    selectedDisplay = .adaptive
+                    requestViewport(immediate: true)
+                } else {
+                    selectedDisplay = .primary
+                }
             }
             if peerID.isEmpty { peerID = previousPeerID }
             if let host = hosts.host(for: peerID) { forceRelay = host.forceRelay }
@@ -265,9 +270,11 @@ struct ContentView: View {
             }
             if !core.isPreview { core.connect() }
             if !core.isPreview { access.refresh() }
+            #if DEBUG
             if CommandLine.arguments.contains("--local-test") {
                 runLocalSelfTest()
             }
+            #endif
         }
         .onDisappear {
             resetViewportRequest()
@@ -305,7 +312,11 @@ struct ContentView: View {
             if core.sessionReady { rememberConnection() }
         }
         .onChange(of: core.peerSupportsAdaptiveDisplay) { _, supported in
-            if supported { retryViewport() }
+            if supported {
+                retryViewport()
+            } else if selectedDisplay == .adaptive {
+                selectedDisplay = .primary
+            }
         }
         .onChange(of: core.displayError) { _, error in
             // A failed request is eligible for the next resize or an explicit retry.
@@ -381,18 +392,27 @@ struct ContentView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 Picker(l10n("Remote display"), selection: $selectedDisplay) {
-                    Text(l10n("Fit to window")).tag(DisplaySelection.adaptive)
                     if core.peerSupportsAdaptiveDisplay {
-                        Text(l10n("Main physical display")).tag(DisplaySelection.primary)
+                        Text(l10n("Fit to window")).tag(DisplaySelection.adaptive)
                     }
-                    ForEach(core.displays) { display in
-                        if !display.isVirtual && !display.isPrimary {
-                            Text("\(display.name) · \(display.width) × \(display.height)")
-                                .tag(DisplaySelection.physical(display.displayID))
+                    Text(l10n("Main physical display")).tag(DisplaySelection.primary)
+                    if core.peerSupportsDisplaySwitching {
+                        ForEach(core.displays) { display in
+                            if !display.isVirtual && !display.isPrimary {
+                                Text("\(display.name) · \(display.width) × \(display.height)")
+                                    .tag(DisplaySelection.physical(display.displayID))
+                            }
                         }
                     }
                 }
                 .disabled(!core.sessionReady || core.remoteDisplayState?.screenLocked == true)
+
+                if !core.peerSupportsAdaptiveDisplay {
+                    Label(l10n("Adaptive display is not supported by this host."), systemImage: "display")
+                        .font(DeskStyle.detail)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
 
                 if let format = frameFormat {
                     let isRetina = core.displays.contains { $0.id == format.display && $0.scale > 1.5 }
@@ -402,18 +422,20 @@ struct ContentView: View {
                     LabeledContent(l10n("Resolution"), value: resolutionText)
                         .monospacedDigit()
                 }
-                if selectedDisplay == .adaptive {
+                if selectedDisplay == .adaptive, core.peerSupportsAdaptiveDisplay {
                     AdaptiveResolutionPicker(selection: $adaptiveResolution)
                         .disabled(!core.sessionReady || !core.remoteInputAllowed)
 
-                    Picker(l10n("Retina HiDPI"), selection: $retinaSharpness) {
-                        ForEach(RetinaSharpness.allCases) { mode in
-                            Text(l10n(mode.title)).tag(mode)
+                    if core.peerSupportsHiDPI {
+                        Picker(l10n("Retina HiDPI"), selection: $retinaSharpness) {
+                            ForEach(RetinaSharpness.allCases) { mode in
+                                Text(l10n(mode.title)).tag(mode)
+                            }
                         }
+                        .pickerStyle(.segmented)
+                        .disabled(!core.sessionReady || !core.remoteInputAllowed || core.remoteDisplayState?.screenLocked == true)
+                        .help(l10n("Automatically uses crisp 2× Retina rendering on Retina screens when bandwidth and host load allow."))
                     }
-                    .pickerStyle(.segmented)
-                    .disabled(!core.sessionReady || !core.remoteInputAllowed || core.remoteDisplayState?.screenLocked == true)
-                    .help(l10n("Automatically uses crisp 2× Retina rendering on Retina screens when bandwidth and host load allow."))
 
                     Button(l10n("Fit to Window Again")) { retryViewport() }
                         .disabled(!core.sessionReady || core.remoteDisplayState?.screenLocked == true)
@@ -519,10 +541,14 @@ struct ContentView: View {
             Divider()
 
             if !core.remoteInputAllowed {
-                Label(l10n("View-only session. On the remote Mac, open Share This Mac and enable Accessibility & input, then reconnect."),
-                      systemImage: "hand.raised")
+                Label(
+                    core.peerHostEdition == .basic
+                        ? l10n("View-only session. The remote Mac is using ScreenSwoop’s basic screen sharing.")
+                        : l10n("View-only session. On the remote Mac, open Share This Mac and enable Accessibility & input, then reconnect."),
+                    systemImage: "hand.raised"
+                )
                     .font(DeskStyle.detail).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-            } else if core.sessionReady, !systemShortcutsCaptured {
+            } else if core.sessionReady, core.profile.product.supportsSystemShortcutEventTap, !systemShortcutsCaptured {
                 VStack(alignment: .leading, spacing: 6) {
                     Text(l10n("System shortcuts like ⌃Space and ⌘Space currently stay on this Mac. Allow access to forward them to the remote Mac."))
                         .font(DeskStyle.detail)
@@ -715,6 +741,7 @@ struct ContentView: View {
         }
     }
 
+    #if DEBUG
     private func runLocalSelfTest() {
         guard !selfTestStarted else { return }
         selfTestStarted = true
@@ -796,6 +823,7 @@ struct ContentView: View {
             try? png.write(to: URL(fileURLWithPath: path))
         }
     }
+    #endif
 
     private var remoteOrigin: CGPoint {
         frames.desktopOrigin(displays: core.displays, selectedDisplay: core.remoteDisplayState?.current) ?? .zero
@@ -826,7 +854,7 @@ struct ContentView: View {
     /// Debounce window drags before asking the peer to change its virtual display's mode.
     /// Explicit switches (selecting Fit, Retry, resolution preset, initial connect) fire immediately.
     private func requestViewport(immediate: Bool = false) {
-        guard selectedDisplay == .adaptive, core.sessionReady, let session = core.sessionID,
+        guard selectedDisplay == .adaptive, core.peerSupportsAdaptiveDisplay, core.sessionReady, let session = core.sessionID,
               let target = adaptiveResolution.viewportSize(for: remoteViewSize) else { return }
         let scale = max(1, displayScale)
         let physSize = CGSize(

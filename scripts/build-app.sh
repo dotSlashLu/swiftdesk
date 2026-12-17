@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds ScreenSwoop.app or packages it in a signed disk image.
+# Builds ScreenSwoop Direct (.app) or packages it in a signed/notarized DMG.
 #
 #   scripts/build-app.sh [debug|release] [--dmg|--notarize]
 set -euo pipefail
@@ -7,11 +7,12 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 PROFILE="${1:-debug}"
 MODE="${2:-}"
-BUILD_DIR="$ROOT/build"
-APP_RESOURCES="$ROOT/app/Sources/SwiftDesk/Resources"
-BUNDLE_ID="xyz.pan1c.remote"
-VERSION="0.1.0"
-BUILD_NUMBER="$(date +%Y%m%d.%H%M)"
+BUILD_DIR="$ROOT/build/direct"
+LEGACY_BUILD_DIR="$ROOT/build"
+APP_RESOURCES="$ROOT/app/Sources/ScreenSwoopCommon/Resources"
+BUNDLE_ID="${DIRECT_BUNDLE_ID:-xyz.pan1c.remote}"
+VERSION="${VERSION:-0.1.0}"
+BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d.%H%M)}"
 
 usage() {
   echo "usage: $0 [debug|release] [--dmg|--notarize]" >&2
@@ -29,7 +30,6 @@ case "$MODE" in
   *) usage ;;
 esac
 
-# Use a stable identity when available so macOS can recognize existing privacy grants.
 IDENTITY="${CODESIGN_IDENTITY:-}"
 if [[ -z "$IDENTITY" ]]; then
   IDENTITIES="$(security find-identity -v -p codesigning 2>/dev/null)" || IDENTITIES=""
@@ -53,8 +53,8 @@ if [[ -z "$IDENTITY" ]]; then
   IDENTITY=-
 fi
 
+mkdir -p "$BUILD_DIR"
 if [[ -n "$MODE" ]]; then
-  mkdir -p "$BUILD_DIR"
   STAGING_DIR="$(mktemp -d "$BUILD_DIR/.screenswoop-dmg.XXXXXX")"
   trap 'rm -rf "$STAGING_DIR"' EXIT
   APP="$STAGING_DIR/volume/ScreenSwoop.app"
@@ -62,9 +62,9 @@ else
   APP="$BUILD_DIR/ScreenSwoop.app"
 fi
 
-echo "==> building ScreenSwoop ($PROFILE)"
-swift build --package-path "$ROOT/app" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
-SWIFT_BIN="$(swift build --package-path "$ROOT/app" ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/ScreenSwoop"
+echo "==> building ScreenSwoop Direct ($PROFILE)"
+swift build --package-path "$ROOT/app" --product ScreenSwoop ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"}
+SWIFT_BIN="$(swift build --package-path "$ROOT/app" --product ScreenSwoop ${SWIFT_FLAGS[@]+"${SWIFT_FLAGS[@]}"} --show-bin-path)/ScreenSwoop"
 
 echo "==> assembling $APP"
 rm -rf "$APP"
@@ -89,6 +89,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD_NUMBER</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSScreenCaptureUsageDescription</key>
@@ -104,14 +105,16 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 
 xattr -cr "$APP" 2>/dev/null || true
-echo "==> signing ScreenSwoop.app"
+echo "==> signing ScreenSwoop.app (Direct)"
 SIGN_FLAGS=()
 VERIFY_FLAGS=()
-if [[ "$MODE" == --notarize ]]; then
-  SIGN_FLAGS=(--timestamp)
-  # Require a Developer ID Application certificate, including when selected by hash.
-  VERIFY_FLAGS=(-R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
-  codesign --force --sign "$IDENTITY" --options runtime "${SIGN_FLAGS[@]}" "$APP"
+if [[ "$IDENTITY" != - ]]; then
+  if [[ "$MODE" == --notarize ]]; then
+    SIGN_FLAGS=(--timestamp)
+    VERIFY_FLAGS=(-R '=anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists')
+  fi
+  source "$ROOT/scripts/sign-distribution.sh"
+  sign_distribution_app "$ROOT/app/Configs/Direct.entitlements"
 else
   codesign --force --sign "$IDENTITY" "$APP"
 fi
@@ -123,7 +126,7 @@ if [[ -n "$MODE" ]]; then
   if [[ "$MODE" == --notarize ]]; then
     LABEL=notarized
   fi
-  NAME="ScreenSwoop-$VERSION-${ARCH// /-}-$LABEL-$BUILD_NUMBER.dmg"
+  NAME="ScreenSwoop-Direct-$VERSION-${ARCH// /-}-$LABEL-$BUILD_NUMBER.dmg"
   IMAGE="$STAGING_DIR/$NAME"
   ln -s /Applications "$STAGING_DIR/volume/Applications"
   echo "==> creating $NAME"
@@ -158,4 +161,7 @@ if [[ -n "$MODE" ]]; then
   exit 0
 fi
 
+# Maintain backward-compatible path build/ScreenSwoop.app -> build/direct/ScreenSwoop.app
+rm -rf "$LEGACY_BUILD_DIR/ScreenSwoop.app"
+ln -s "direct/ScreenSwoop.app" "$LEGACY_BUILD_DIR/ScreenSwoop.app"
 echo "==> done: $APP"

@@ -1,4 +1,5 @@
 import AppKit
+import ScreenSwoopCommon
 import SwiftUI
 
 /// Shared by the host workspace and Settings, so both show the same live permission state.
@@ -15,12 +16,12 @@ struct HostSetupView: View {
     @State private var confirmsReopen = false
 
     private var primaryPermissions: [HostPermission] {
-        HostPermission.allCases
+        access.supportedPermissions
     }
 
     private var completedRequiredCount: Int {
         guard core.connected, let snapshot = access.snapshot else { return 0 }
-        return (snapshot.granted(.screenRecording) ? 1 : 0) + (snapshot.granted(.accessibility) ? 1 : 0)
+        return primaryPermissions.filter { snapshot.granted($0) }.count
     }
 
     var body: some View {
@@ -31,15 +32,20 @@ struct HostSetupView: View {
                         Text(l10n(mode == .guided ? "Set up remote access" : "Choose your access"))
                             .font(DeskStyle.sectionTitle)
                         if mode == .guided, core.connected, access.snapshot != nil {
+                            let total = primaryPermissions.count
                             StatusBadge(
-                                title: l10n("%@ of 2 done", String(completedRequiredCount)),
-                                color: completedRequiredCount == 2 ? .green : DeskStyle.accent,
-                                icon: completedRequiredCount == 2 ? "checkmark.circle.fill" : "circle.fill"
+                                title: total == 1
+                                    ? l10n(completedRequiredCount == 1 ? "Done" : "1 step")
+                                    : l10n("%@ of 2 done", String(completedRequiredCount)),
+                                color: completedRequiredCount == total ? .green : DeskStyle.accent,
+                                icon: completedRequiredCount == total ? "checkmark.circle.fill" : "circle.fill"
                             )
                         }
                     }
                     Text(l10n(mode == .guided
-                              ? "Complete these two permissions so another device can view and control this Mac."
+                              ? (primaryPermissions.count == 1
+                                 ? "Grant Screen Recording so another device can view this Mac’s screen."
+                                 : "Complete these two permissions so another device can view and control this Mac.")
                               : "Enable only what you need. Each permission is yours to decide."))
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -236,8 +242,14 @@ struct HostSetupView: View {
                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             HStack(spacing: 12) {
                 Button(l10n("Check Again")) { access.refresh() }
-                Button(l10n("Quit & Reopen…")) {
-                    confirmsReopen = true
+                if access.canRelaunchAutomatically {
+                    Button(l10n("Quit & Reopen…")) {
+                        confirmsReopen = true
+                    }
+                } else {
+                    Button(l10n("Quit ScreenSwoop")) {
+                        NSApp.terminate(nil)
+                    }
                 }
             }
             .disabled(access.busy || !core.connected)

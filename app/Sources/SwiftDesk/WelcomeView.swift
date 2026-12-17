@@ -1,3 +1,4 @@
+import ScreenSwoopCommon
 import SwiftUI
 
 enum OnboardingChoice: Equatable {
@@ -101,12 +102,15 @@ struct WelcomeView: View {
     }
 
     private var shareCard: some View {
-        RoleChoiceCard(
+        let isBasic = AppDistribution.current.product.embeddedHostEdition == .basic
+        return RoleChoiceCard(
             icon: "desktopcomputer",
             title: l10n("Share this Mac"),
-            description: l10n("Let your other Macs or iPad view and control this Mac. Guided setup takes about a minute."),
+            description: l10n(isBasic
+                              ? "Let your other Macs or iPad view this Mac’s screen, or connect with ScreenSwoop Host for full control."
+                              : "Let your other Macs or iPad view and control this Mac. Guided setup takes about a minute."),
             footnoteIcon: "checkmark.shield",
-            footnote: l10n("Guides you through permissions & password")
+            footnote: l10n(isBasic ? "Guides you through Screen Recording & password" : "Guides you through permissions & password")
         ) {
             onSelect(.shareThisMac)
         }

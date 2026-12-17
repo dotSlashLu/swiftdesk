@@ -6,6 +6,7 @@ import CoreVideo
 import Foundation
 import Metal
 import XCTest
+@testable import SwiftDeskCore
 @testable import SwiftDeskKit
 
 final class CodecTests: XCTestCase {

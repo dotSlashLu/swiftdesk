@@ -1,8 +1,10 @@
 import AppKit
+import ScreenSwoopCommon
+import SwiftDeskHostIntegration
 import SwiftUI
 
 @MainActor
-final class WindowChromeState: ObservableObject {
+public final class WindowChromeState: ObservableObject {
     @Published private(set) var isFullScreen = false
     @Published var isImmersive = false {
         didSet {
@@ -153,25 +155,29 @@ final class WindowChromeState: ObservableObject {
     }
 }
 
-@main
-struct ScreenSwoopApp: App {
+public struct ScreenSwoopMainScenes: Scene {
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
-    @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
-    @StateObject private var core = CoreClient.shared
-    @StateObject private var windowChrome = WindowChromeState()
-    @StateObject private var hosts = CommandLine.arguments.contains(where: { $0.hasPrefix("--screenshot-") })
-        ? SavedHosts(preview: []) : SavedHosts()
-    @StateObject private var access = HostAccess(core: .shared,
-        defaults: CommandLine.arguments.contains(where: { $0.hasPrefix("--screenshot-") }) ? nil : .standard)
+    @ObservedObject private var core: CoreClient
+    @ObservedObject private var windowChrome: WindowChromeState
+    @ObservedObject private var hosts: SavedHosts
+    @ObservedObject private var access: HostAccess
+    private let appDelegate: ScreenSwoopAppDelegate
 
-    init() {
-        if CommandLine.arguments.contains(where: { $0.hasPrefix("--screenshot-") }) {
-            CoreClient.shared.isPreview = true
-            CoreClient.shared.usePreviewStatus()
-        }
+    public init(
+        appDelegate: ScreenSwoopAppDelegate,
+        core: CoreClient,
+        windowChrome: WindowChromeState,
+        hosts: SavedHosts,
+        access: HostAccess
+    ) {
+        self.appDelegate = appDelegate
+        self.core = core
+        self.windowChrome = windowChrome
+        self.hosts = hosts
+        self.access = access
     }
 
-    var body: some Scene {
+    public var body: some Scene {
         let name = Localization(language)("ScreenSwoop")
         Window(name, id: "main") {
             ContentView()
@@ -204,31 +210,41 @@ struct ScreenSwoopApp: App {
     }
 }
 
-enum AppIcons {
-    private static let resources = Bundle.main.bundleURL.pathExtension == "app" ? Bundle.main : Bundle.module
+@MainActor
+public final class ScreenSwoopAppState: ObservableObject {
+    public let core: CoreClient
+    public let windowChrome: WindowChromeState
+    public let hosts: SavedHosts
+    public let access: HostAccess
 
-    static let brandMark = resources.image(forResource: "BrandMark")
-    static let applicationIcon = resources.image(forResource: "AppIcon")
-    static let menuBarIcon: Image = {
-        guard let icon = resources.image(forResource: "MenuBarIcon") else {
-            return Image(systemName: "display")
+    public init() {
+        let isScreenshot = CommandLine.arguments.contains(where: { $0.hasPrefix("--screenshot-") })
+        if isScreenshot {
+            CoreClient.shared.isPreview = true
+            CoreClient.shared.usePreviewStatus()
         }
-        icon.isTemplate = true
-        return Image(nsImage: icon)
-    }()
+        self.core = CoreClient.shared
+        self.windowChrome = WindowChromeState()
+        self.hosts = isScreenshot ? SavedHosts(preview: []) : SavedHosts()
+        self.access = HostAccess(core: .shared, defaults: isScreenshot ? nil : .standard)
+    }
 }
 
-final class AppDelegate: NSObject, NSApplicationDelegate {
+public final class ScreenSwoopAppDelegate: NSObject, NSApplicationDelegate {
+    public static var onLaunchHook: (@MainActor () -> Void)?
+
     fileprivate let mainWindowDelegate = MainWindowDelegate()
     fileprivate var openMainWindow: OpenWindowAction?
 
-    func applicationDidFinishLaunching(_ notification: Notification) {
+    public func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.bundleURL.pathExtension != "app",
            let icon = AppIcons.applicationIcon {
             NSApp.applicationIconImage = icon
         }
         guard CommandLine.arguments.contains(where: { $0.hasPrefix("--screenshot-") }) else {
-            WindowMover.shared.start()
+            Task { @MainActor in
+                Self.onLaunchHook?()
+            }
             return
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
@@ -241,12 +257,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+    public func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         false
     }
 
-    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
-        // AppKit counts miniaturized windows as visible in this callback.
+    public func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         guard !flag || mainWindowDelegate.window?.isMiniaturized == true,
               let openMainWindow else { return true }
         showMainWindow(using: openMainWindow)
@@ -263,15 +278,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate(ignoringOtherApps: true)
     }
 
-    func applicationWillTerminate(_ notification: Notification) {
-        CoreClient.shared.shutdownCore()
+    private var terminating = false
+
+    public func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if !terminating {
+            terminating = true
+            Task { @MainActor in
+                await CoreClient.shared.shutdownCore()
+                sender.reply(toApplicationShouldTerminate: true)
+            }
+        }
+        return .terminateLater
     }
 }
 
 private struct MenuBarContent: View {
     @ObservedObject var core: CoreClient
     @ObservedObject var access: HostAccess
-    let appDelegate: AppDelegate
+    let appDelegate: ScreenSwoopAppDelegate
     @Environment(\.openWindow) private var openWindow
     @Environment(\.l10n) private var l10n
     @AppStorage("homePage") private var homePage = HomePage.connect
@@ -290,7 +314,15 @@ private struct MenuBarContent: View {
             }
         }
         Divider()
-        if let status = core.status {
+        if core.profile.product.isSandboxed, let companion = core.trustedStandaloneHost {
+            Button(l10n("Open ScreenSwoop Host")) { core.openPeerHostApp(companion) }
+        }
+        if core.profile.product.isSandboxed, let peer = core.activeExternalFullHost, let status = peer.status {
+            Text(l10n("ID %@", status.deviceID))
+            Text(l10n("Full sharing is active."))
+        } else if core.isTransferringHosting {
+            Text(l10n("Switching to ScreenSwoop Host…"))
+        } else if let status = core.status {
             Text(l10n("ID %@", status.id))
             Text(l10n(status.hostStatusTitle))
             if let snapshot = access.snapshot {
@@ -304,7 +336,6 @@ private struct MenuBarContent: View {
         }
         Divider()
         Button(l10n("Quit ScreenSwoop")) {
-            core.shutdownCore()
             NSApplication.shared.terminate(nil)
         }
     }
@@ -315,7 +346,7 @@ private struct MenuBarContent: View {
 }
 
 private struct MainWindowBridge: NSViewRepresentable {
-    let appDelegate: AppDelegate
+    let appDelegate: ScreenSwoopAppDelegate
     let windowChrome: WindowChromeState
     @Environment(\.openWindow) private var openWindow
     @Environment(\.l10n) private var l10n
@@ -335,7 +366,7 @@ private struct MainWindowBridge: NSViewRepresentable {
     }
 
     final class WindowObserver: NSView {
-        weak var appDelegate: AppDelegate?
+        weak var appDelegate: ScreenSwoopAppDelegate?
         weak var windowChrome: WindowChromeState?
 
         override func viewDidMoveToWindow() {

@@ -1,7 +1,9 @@
 import AppKit
 import CoreVideo
 import Metal
-import SwiftDeskKit
+import SwiftDeskCore
+import SwiftDeskClient
+import SwiftDeskHostCore
 import XCTest
 @testable import SwiftDesk
 
