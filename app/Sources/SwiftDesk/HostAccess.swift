@@ -2,6 +2,51 @@ import AppKit
 import Combine
 import Foundation
 import ScreenSwoopCommon
+import SwiftDeskCore
+import SwiftDeskHostIntegration
+
+/// A full host can own the listener before it can show a screen or accept input.
+enum ExternalHostSharing {
+    case unknown, needsScreen, needsControl, needsAppControl, inputDisabled, full
+
+    init(_ status: LocalHostStatusSnapshot?) {
+        guard let status, status.isSharing, status.edition == .full,
+              let grants = status.permissionState else {
+            self = .unknown
+            return
+        }
+        if !grants.readyForScreenSharing {
+            self = .needsScreen
+        } else if status.allowsInput == false {
+            self = .inputDisabled
+        } else if !grants.readyForRemoteControl {
+            // FullHostRuntime can still post input events without AX trust.
+            self = grants.supportsInputPermissions && grants.postEvents ? .needsAppControl : .needsControl
+        } else {
+            self = status.allowsInput == true ? .full : .unknown
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .unknown: "Sharing permissions unavailable"
+        case .needsScreen: "Screen sharing needs permission"
+        case .needsAppControl: "App control access is missing."
+        case .needsControl, .inputDisabled: "Ready for view-only sharing"
+        case .full: "Full sharing is active."
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .unknown: "Open %@ to check sharing permissions."
+        case .needsScreen: "Open %@ and allow Screen Recording to share this Mac’s screen."
+        case .needsControl, .needsAppControl: "Open %@ and allow Accessibility & input to enable remote control."
+        case .inputDisabled: "Keyboard and mouse control is turned off in %@."
+        case .full: "%@ allows remote devices to view and control this Mac."
+        }
+    }
+}
 
 enum HostPermission: String, CaseIterable, Identifiable, Codable {
     case screenRecording = "screen_recording"
@@ -75,6 +120,13 @@ struct HostPermissionSnapshot: Decodable, Equatable {
     }
 }
 
+extension HostPermissionSnapshot {
+    init(_ grants: HostPermissionState) {
+        self.init(screenRecording: grants.screenRecording, accessibility: grants.accessibility,
+                  inputControl: grants.supportsInputPermissions && grants.postEvents)
+    }
+}
+
 @MainActor
 public final class HostAccess: ObservableObject {
     @Published private(set) var snapshot: HostPermissionSnapshot?
@@ -90,13 +142,15 @@ public final class HostAccess: ObservableObject {
     }
 
     private let core: CoreClient
+    let hostPID: Int32?
     private let defaults: UserDefaults?
     private var generation = UUID()
     private var lastInputRequest: HostPermissionSnapshot.InputRequest?
     private var activationObserver: AnyCancellable?
 
-    init(core: CoreClient, defaults: UserDefaults? = .standard) {
+    init(core: CoreClient, defaults: UserDefaults? = .standard, hostPID: Int32? = nil) {
         self.core = core
+        self.hostPID = hostPID
         self.defaults = defaults
         expanded = defaults?.string(forKey: "hostSetup.expanded").flatMap(HostPermission.init(rawValue:))
             ?? .screenRecording
@@ -106,7 +160,7 @@ public final class HostAccess: ObservableObject {
     }
 
     var supportsInputPermissions: Bool {
-        core.localHostEdition == .full
+        hostPID != nil || core.localHostEdition == .full
     }
 
     var supportedPermissions: [HostPermission] {
@@ -138,6 +192,14 @@ public final class HostAccess: ObservableObject {
     func refresh() {
         guard core.connected, !busy, !core.isPreview else { return }
         checking = true
+        if let hostPID {
+            Task {
+                await core.refreshPeerLocalHosts()
+                checking = false
+                updateManagedPermissions(pid: hostPID)
+            }
+            return
+        }
         let token = generation
         core.hostPermissions { [weak self] result in
             guard let self, self.generation == token else { return }
@@ -161,12 +223,34 @@ public final class HostAccess: ObservableObject {
         if permission == .accessibility { lastInputRequest = snapshot?.nextInputRequest }
         requesting = permission
         error = nil
+        if let hostPID {
+            let kind: HostPermissionKind = permission == .screenRecording ? .screenRecording
+                : snapshot?.nextInputRequest == .postEvents ? .postEvents : .accessibility
+            Task {
+                let sent = await core.controlHost(.requestPermission(kind), pid: hostPID)
+                requesting = nil
+                if !sent {
+                    pendingPermission = nil
+                    lastInputRequest = nil
+                }
+                updateManagedPermissions(pid: hostPID)
+            }
+            return
+        }
         let token = generation
         core.hostPermissions(requesting: permission) { [weak self] result in
             guard let self, self.generation == token else { return }
             self.requesting = nil
             self.apply(result)
         }
+    }
+
+    private func updateManagedPermissions(pid: Int32) {
+        guard let host = core.managedHost, host.id == pid else {
+            disconnected()
+            return
+        }
+        applySnapshot(HostPermissionSnapshot(host.grants))
     }
 
     private func apply(_ result: Result<HostPermissionSnapshot, Error>) {
@@ -221,12 +305,14 @@ public final class HostAccess: ObservableObject {
     }
 
     var canRelaunchAutomatically: Bool {
-        core.profile.relaunchApp != nil
+        hostPID != nil || core.profile.relaunchApp != nil
     }
 
     func reopenApp() {
         guard !busy, !core.isPreview else { return }
-        if let relaunch = core.profile.relaunchApp {
+        if let hostPID {
+            Task { await core.controlHost(.restart, pid: hostPID) }
+        } else if let relaunch = core.profile.relaunchApp {
             if !relaunch() {
                 error = "Quit and reopen ScreenSwoop, then check permissions again."
             }

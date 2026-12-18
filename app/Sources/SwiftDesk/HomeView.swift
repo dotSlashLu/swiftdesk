@@ -47,7 +47,11 @@ struct HomeView: View {
     @State private var showsPausedPermissions = false
 
     private var hostRunning: Bool { core.connected && core.status?.hostRunning == true }
-    private var hostingPaused: Bool { core.connected && core.status?.hostingPaused == true }
+    private var hostingPaused: Bool {
+        guard core.connected, core.activeExternalFullHost == nil else { return false }
+        if let host = core.managedHost, !core.basicHostingActive { return !host.incoming }
+        return core.status?.hostingPaused == true
+    }
     private var hostReady: Bool { hostRunning && !hostingPaused && access.isReadyForEmbeddedHost }
     private var isBasicHostEdition: Bool { core.localHostEdition == .basic }
     private var matchingHosts: [SavedHost] { hosts.matching(search, favoritesOnly: favoritesOnly) }
@@ -92,15 +96,20 @@ struct HomeView: View {
                             }
                             savedMacs
                         case .host:
-                            if let activeExternal = core.activeExternalFullHost, isBasicHostEdition {
+                            if core.restartingHost {
+                                ProgressView(l10n("Switching to ScreenSwoop Host…"))
+                            } else if let host = core.managedHost, host.incoming || !core.basicHostingActive {
+                                ManagedHostView(host: host).id(host.id)
+                            } else if let activeExternal = core.activeExternalFullHost, isBasicHostEdition {
+                                let sharing = ExternalHostSharing(activeExternal.status)
+                                let appName = l10n(activeExternal.app.channel == .standaloneHost ? "ScreenSwoop Host" : "ScreenSwoop")
                                 WorkspaceHeading(
                                     eyebrow: l10n("Share This Mac"),
-                                    title: l10n("Full sharing is active."),
-                                    subtitle: l10n("This Mac is currently shared by %@ with full remote control and adaptive displays.",
-                                                   activeExternal.app.channel == .standaloneHost ? "ScreenSwoop Host" : "ScreenSwoop"),
+                                    title: l10n(sharing.title),
+                                    subtitle: l10n(sharing.detail, appName),
                                     sketch: .share
                                 )
-                                externalHostStatusCard(activeExternal)
+                                externalHostStatusCard(activeExternal, appName: appName)
                             } else if isBasicHostEdition && core.isTransferringHosting {
                                 ProgressView(l10n("Switching to ScreenSwoop Host…"))
                             } else if hostingPaused {
@@ -256,16 +265,28 @@ struct HomeView: View {
                     Text("\(hosts.hosts.count)").font(DeskStyle.detail.weight(.medium)).monospacedDigit()
                         .foregroundStyle(selected ? DeskStyle.accent : .secondary)
                 }
-                if target == .host, core.connected, (!hostingPaused || core.activeExternalFullHost != nil), let snapshot = access.snapshot {
-                    if isBasicHostEdition, core.activeExternalFullHost != nil {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                            .accessibilityLabel(l10n("Ready for remote control"))
-                    } else if !(isBasicHostEdition ? snapshot.screenRecording : snapshot.readyForControl) {
-                        Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.orange)
-                            .accessibilityLabel(l10n("Setup needed to share this Mac"))
-                    } else if hostRunning {
-                        Circle().fill(Color.green).frame(width: 6, height: 6)
-                            .accessibilityLabel(l10n(isBasicHostEdition ? "Ready for view-only sharing" : "Ready for remote control"))
+                if target == .host, core.connected {
+                    if isBasicHostEdition, let peer = core.activeExternalFullHost {
+                        let sharing = ExternalHostSharing(peer.status)
+                        switch sharing {
+                        case .full:
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                                .accessibilityLabel(l10n("Ready for remote control"))
+                        case .needsControl, .inputDisabled:
+                            Image(systemName: "eye").font(.system(size: 11)).foregroundStyle(DeskStyle.accent)
+                                .accessibilityLabel(l10n(sharing.title))
+                        case .unknown, .needsScreen, .needsAppControl:
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                                .accessibilityLabel(l10n(sharing.title))
+                        }
+                    } else if !hostingPaused, access.snapshot != nil {
+                        if !access.isReadyForEmbeddedHost {
+                            Image(systemName: "exclamationmark.circle.fill").font(.system(size: 11)).foregroundStyle(.orange)
+                                .accessibilityLabel(l10n("Setup needed to share this Mac"))
+                        } else if hostRunning {
+                            Circle().fill(Color.green).frame(width: 6, height: 6)
+                                .accessibilityLabel(l10n(isBasicHostEdition ? "Ready for view-only sharing" : "Ready for remote control"))
+                        }
                     }
                 }
             }
@@ -667,22 +688,11 @@ struct HomeView: View {
         }
     }
 
-    private func externalHostStatusCard(_ peer: PeerHostOverview) -> some View {
-        let appName = peer.app.channel == .standaloneHost ? "ScreenSwoop Host" : "ScreenSwoop"
-        return DeskCard {
+    private func externalHostStatusCard(_ peer: PeerHostOverview, appName: String) -> some View {
+        DeskCard {
             VStack(alignment: .leading, spacing: 14) {
-                HStack(spacing: 12) {
-                    Image(systemName: "checkmark.shield.fill")
-                        .font(.system(size: 22))
-                        .foregroundStyle(.green)
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(l10n("Managed by %@", appName)).font(DeskStyle.sectionTitle)
-                        Text(l10n("Keyboard & mouse control, adaptive Retina displays, and lock-screen access are provided by %@.", appName))
-                            .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                    }
-                    Spacer(minLength: 10)
-                    StatusBadge(title: l10n("Active"), color: .green, icon: "checkmark.circle.fill")
-                }
+                Text(l10n("Managed by %@", appName)).font(DeskStyle.sectionTitle)
+                externalHostPermissions(peer.status?.permissionState)
                 if let status = peer.status {
                     Divider()
                     HStack(spacing: 18) {
@@ -709,10 +719,28 @@ struct HomeView: View {
                         core.openPeerHostApp(peer)
                     }
                     .buttonStyle(.borderedProminent)
-                    Button(l10n("Refresh")) {
+                    Button(l10n("Check again")) {
                         Task { await core.refreshPeerLocalHosts() }
                     }
                     Spacer()
+                }
+            }
+        }
+    }
+
+    private func externalHostPermissions(_ grants: HostPermissionState?) -> some View {
+        let snapshot = grants.map(HostPermissionSnapshot.init)
+        return ForEach(HostPermission.allCases) { permission in
+            HStack {
+                Text(l10n(permission.title)).fontWeight(.medium)
+                Spacer()
+                if let snapshot {
+                    let allowed = snapshot.granted(permission)
+                    StatusBadge(title: l10n(allowed ? "Allowed" : "Needs access"),
+                                color: allowed ? .green : .orange,
+                                icon: allowed ? "checkmark.circle.fill" : "circle.fill")
+                } else {
+                    StatusBadge(title: l10n("Unknown"))
                 }
             }
         }
@@ -728,13 +756,31 @@ struct HomeView: View {
                             .foregroundStyle(DeskStyle.accent)
                         VStack(alignment: .leading, spacing: 4) {
                             Text(l10n("ScreenSwoop Host is installed")).fontWeight(.semibold)
-                            Text(l10n("Enable incoming connections in ScreenSwoop Host. Sharing switches automatically after the last viewer disconnects."))
+                            Text(l10n(standalone.app.isRunning
+                                      ? "Enable incoming connections in ScreenSwoop Host. Sharing switches automatically after the last viewer disconnects."
+                                      : "Start ScreenSwoop Host in the background to manage remote control here."))
                                 .font(DeskStyle.detail).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                         }
                         Spacer(minLength: 10)
-                        Button(l10n("Open ScreenSwoop Host")) {
-                            core.openPeerHostApp(standalone)
+                        if let host = core.managedHost {
+                            Button(l10n("Use ScreenSwoop Host")) {
+                                Task { await core.controlHost(.setIncoming(true), pid: host.id) }
+                            }.disabled(core.managingHost)
+                        } else if !standalone.app.isRunning {
+                            Button(l10n("Start ScreenSwoop Host")) {
+                                core.startBackgroundHost(standalone)
+                            }.disabled(core.managingHost)
+                        } else {
+                            Button(l10n("Check again")) {
+                                Task { await core.refreshPeerLocalHosts() }
+                            }
                         }
+                    }
+                    if let error = core.managementError {
+                        Label(l10n.message(error), systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                    }
+                    if let grants = standalone.status?.permissionState, !grants.readyForRemoteControl {
+                        externalHostPermissions(grants)
                     }
                 } else {
                     HStack(alignment: .top, spacing: 12) {

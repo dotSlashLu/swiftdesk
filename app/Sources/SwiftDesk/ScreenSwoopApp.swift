@@ -314,12 +314,16 @@ private struct MenuBarContent: View {
             }
         }
         Divider()
-        if core.profile.product.isSandboxed, let companion = core.trustedStandaloneHost {
-            Button(l10n("Open ScreenSwoop Host")) { core.openPeerHostApp(companion) }
+        if core.profile.product.isSandboxed, let companion = core.trustedStandaloneHost, !companion.app.isRunning {
+            Button(l10n("Start ScreenSwoop Host")) { core.startBackgroundHost(companion) }
+                .disabled(core.managingHost)
         }
         if core.profile.product.isSandboxed, let peer = core.activeExternalFullHost, let status = peer.status {
             Text(l10n("ID %@", status.deviceID))
-            Text(l10n("Full sharing is active."))
+            Text(l10n(ExternalHostSharing(status).title))
+        } else if let host = core.managedHost, !core.basicHostingActive {
+            Text(l10n("ID %@", host.status.deviceID))
+            Text(l10n(host.statusTitle))
         } else if core.isTransferringHosting {
             Text(l10n("Switching to ScreenSwoop Host…"))
         } else if let status = core.status {

@@ -3,7 +3,7 @@
 ## 1. Guideline Mapping
 
 - **2.4.5 (Mac Apps & App Sandbox)**:
-  - `ScreenSwoop Store` runs strictly inside macOS App Sandbox with minimal entitlements (`com.apple.security.app-sandbox`, `com.apple.security.network.client`, `com.apple.security.network.server`, and a team-scoped `com.apple.security.application-groups` entitlement for local status plus the shared on-device Device ID and host settings in team-signed builds).
+  - `ScreenSwoop Store` runs strictly inside macOS App Sandbox with minimal entitlements (`com.apple.security.app-sandbox`, `com.apple.security.network.client`, `com.apple.security.network.server`, and a team-scoped `com.apple.security.application-groups` entitlement for authenticated local status and controls plus the shared on-device Device ID and host settings in team-signed builds).
   - Self-contained single `.app` bundle with all `.lproj` localizations and assets inside `Contents/Resources`.
   - Never installs files in shared locations, never spawns `/bin/sh` or external helper processes, never requests root privileges, and never auto-launches at login without explicit user opt-in via `SMAppService.mainApp`.
 - **2.5.1 (Public APIs Only)**:
@@ -62,8 +62,9 @@ Quick Testing Without a Second Mac:
 Relationship with Optional Standalone "ScreenSwoop Host":
 Because Mac App Store sandboxing and public APIs do not permit global input injection or virtual display creation on the local Mac, users who additionally want full incoming keyboard/mouse control on a host Mac may independently install our separate, Developer ID-signed and notarized "ScreenSwoop Host" application outside the Mac App Store.
 - ScreenSwoop (Mac App Store) does NOT require ScreenSwoop Host, does NOT download or install it, and does NOT load external code or plugins.
-- If the user has independently installed ScreenSwoop Host, ScreenSwoop uses only public NSWorkspace and Security.framework (SecStaticCode) APIs to detect whether the verified app is running, reads a status snapshot over a Unix socket in our App Group after checking the live code signatures on both ends, and provides an "Open ScreenSwoop Host" button so the user can manage it directly.
-- ScreenSwoop never executes commands through ScreenSwoop Host and never delegates sandbox-restricted operations to it. So that the same Mac presents one Device ID whether sharing is handled by Store's built-in Basic Host or by ScreenSwoop Host, the two apps (when signed by the same team) share only the on-device Device ID and host configuration — permanent connection password, password mode, permission toggles, and relay/direct-connection settings — inside the team-scoped App Group container. Both apps remain self-contained, the incoming-connections toggle stays per-app, and Store's sandbox-restricted operations are unaffected.
+- Users who independently install ScreenSwoop Host can start it in the background and manage it from Share This Mac. Store and Host check both processes’ live signatures, bundle identifiers and team using Security.framework and exchange status and a fixed set of management actions on separate Unix sockets in their App Group.
+- The user can pause or resume Host, ask Host to request its own macOS permissions, manage credentials and sessions, change its login item, restart or quit it. Only an explicit reveal action returns the current temporary password to Store. Host continues to handle its own incoming sessions. The management interface cannot execute arbitrary code or forward input or virtual display commands.
+- The apps share a Device ID, permanent password, password mode, session policy and network settings in the App Group. Each has its own incoming connection preference.
 
 Thank you!
 ```
@@ -74,7 +75,7 @@ Thank you!
 - [ ] Connect to `mock` peer from Store app; verify live Metal video, audio, and Session Controls.
 - [ ] Grant Screen Recording permission to Store app in System Settings, enable "Allow incoming connections", and connect from another Mac or iPad; verify view-only sharing works and input events/virtual display resize are cleanly rejected/disabled.
 - [ ] Connect from Store app to a second Mac running ScreenSwoop Direct or Standalone Host; verify full remote control and adaptive Retina `Fit to window` work end-to-end.
-- [ ] Launch Standalone Host (`build/host/ScreenSwoop Host.app`) alongside Store with both signed by the same team. Verify both show the same Device ID and share the permanent password/host settings. Enable incoming connections in Host and verify Store detects it, avoids UDP port 24800 conflict, displays verified live status, and opens Host Settings when clicked.
+- [ ] Launch Standalone Host (`build/host/ScreenSwoop Host.app`) alongside Store with both signed by the same team. Verify both show the same Device ID and share the permanent password/host settings. Enable incoming connections in Host and verify Store detects it, avoids UDP port 24800 conflict, displays verified live status, and manages Host in the same window. Check that the Host menu returns when Store quits.
 - [ ] Test Standalone Host Launch at Login toggle (`SMAppService.mainApp`) and verify menu bar persistence after closing settings window.
 - [ ] Test Direct (`build/direct/ScreenSwoop.app`) upgrade over an existing Direct install; verify existing Device ID, Saved Macs, Keychain passwords, and virtual display restoration after session disconnect.
 - [ ] Archive Store with real `Apple Distribution` certificate & Provisioning Profile via `make archive-store` and run Xcode Organizer "Validate App".

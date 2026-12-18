@@ -27,7 +27,7 @@ private struct HostTemporaryPasswordRow: View {
     @State private var copiedPass = false
 
     var body: some View {
-        if controller.preferences.passwordMode == .temporary || !controller.permanentPasswordSet {
+        if controller.usesTemporaryPassword {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l10n("Temporary password")).font(.caption).foregroundStyle(.secondary)
@@ -40,13 +40,13 @@ private struct HostTemporaryPasswordRow: View {
                 }.buttonStyle(.borderless)
                 .help(l10n(showTempPassword ? "Hide password" : "Show password"))
                 Button {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(controller.temporaryPassword, forType: .string)
+                    guard controller.copyTemporaryPassword() else { return }
                     copiedPass = true
                     DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { copiedPass = false }
                 } label: {
                     Image(systemName: copiedPass ? "checkmark" : "doc.on.doc")
                 }.buttonStyle(.borderless)
+                .disabled(!controller.canCopyTemporaryPassword)
                 .help(l10n("Copy Temporary Password"))
                 Button { controller.regenerateTemporaryPassword() } label: {
                     Image(systemName: "arrow.clockwise")
@@ -60,7 +60,6 @@ private struct HostTemporaryPasswordRow: View {
 struct HostMenuBarPopoverView: View {
     @ObservedObject var controller: HostServiceController
     let appDelegate: HostAppDelegate
-    @Environment(\.openWindow) private var openWindow
     @Environment(\.l10n) private var l10n
     @State private var copiedID = false
 
@@ -208,7 +207,6 @@ struct HostMenuBarPopoverView: View {
 
             HStack {
                 Button(l10n("Host Settings…")) {
-                    appDelegate.openSettingsWindow = openWindow
                     appDelegate.openConfigurationWindow()
                 }
                 Spacer()

@@ -221,6 +221,67 @@ public final class CoreClient: ObservableObject {
     var isDiscoveringLocalHosts: Bool { bonjourBrowser != nil }
     var trustedStandaloneHost: PeerHostOverview? { host.trustedStandaloneHost }
     var activeExternalFullHost: PeerHostOverview? { host.activePeerFullHost }
+    var managedHost: ManagedHost? {
+        guard profile.product.channel == .appStore, let peer = trustedStandaloneHost,
+              activeExternalFullHost?.app.channel != .direct else { return nil }
+        return ManagedHost(peer)
+    }
+    var basicHostingActive: Bool { localHostEdition == .basic && host.isRunning }
+    var basicSessionCount: Int { host.activeSessions.count }
+    @Published private(set) var managingHost = false
+    @Published private(set) var restartingHost = false
+    @Published private(set) var managementError: LocalizedMessage?
+
+    func startBackgroundHost(_ peer: PeerHostOverview) {
+        guard profile.product.channel == .appStore, !managingHost,
+              trustedStandaloneHost?.app == peer.app, !peer.app.isRunning else { return }
+        managingHost = true
+        managementError = nil
+        Task {
+            defer { managingHost = false }
+            let launched = await withCheckedContinuation { continuation in
+                HostAppDiscovery.openTrustedApp(peer.app, inBackground: true) { continuation.resume(returning: $0) }
+            }
+            if launched {
+                for _ in 0..<16 {
+                    try? await Task.sleep(for: .milliseconds(250))
+                    guard connected else { return }
+                    await refreshPeerLocalHosts()
+                    if managedHost != nil { return }
+                }
+            }
+            managementError = "The host service did not respond. Try again."
+        }
+    }
+
+    /// Bind every action to the verified process the user saw. Never replay it
+    /// against a replacement process or the Store's embedded listener.
+    @discardableResult
+    func controlHost(_ command: HostControlCommand, pid: Int32) async -> Bool {
+        guard connected, !managingHost, let target = managedHost, target.id == pid else { return false }
+        managingHost = true
+        managementError = nil
+        defer { managingHost = false }
+        let accepted = await LocalHostControlClient.send(command, to: target.app)
+        if !accepted { managementError = "The host service did not respond. Try again." }
+        if accepted && (command == .quit || command == .restart) {
+            restartingHost = command == .restart
+            defer { restartingHost = false }
+            for _ in 0..<24 {
+                try? await Task.sleep(for: .milliseconds(300))
+                guard connected else { return true }
+                await refreshPeerLocalHosts()
+                if command == .quit && trustedStandaloneHost?.app.runningPID != pid { return true }
+                if command == .restart, let next = managedHost, next.id != pid { return true }
+            }
+            managementError = "The host service did not respond. Try again."
+            return false
+        }
+        // The host publishes listener and preference changes every 500 ms.
+        if accepted { try? await Task.sleep(for: .milliseconds(550)) }
+        await refreshPeerLocalHosts()
+        return accepted
+    }
 
     var hasRemoteSession: Bool { sessionID != nil || connectionState == "connecting" }
 
@@ -476,20 +537,13 @@ public final class CoreClient: ObservableObject {
         requesting permission: HostPermission? = nil,
         completion: @escaping (Result<HostPermissionSnapshot, Error>) -> Void
     ) {
-        func makeSnapshot(_ state: HostPermissionState) -> HostPermissionSnapshot {
-            HostPermissionSnapshot(
-                screenRecording: state.screenRecording,
-                accessibility: state.accessibility,
-                inputControl: state.postEvents
-            )
-        }
         let state: HostPermissionState
         if let permission {
             switch permission {
             case .screenRecording:
                 state = host.requestPermission(.screenRecording)
             case .accessibility:
-                let current = makeSnapshot(host.refreshPermissions())
+                let current = HostPermissionSnapshot(host.refreshPermissions())
                 switch current.nextInputRequest {
                 case .postEvents:
                     state = host.requestPermission(.postEvents)
@@ -502,7 +556,7 @@ public final class CoreClient: ObservableObject {
         } else {
             state = host.refreshPermissions()
         }
-        completion(.success(makeSnapshot(state)))
+        completion(.success(HostPermissionSnapshot(state)))
     }
 
     func setHostPreference(_ name: String, value: Any) {

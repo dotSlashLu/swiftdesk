@@ -84,9 +84,9 @@ When `DEVELOPMENT_TEAM` is not set, `scripts/build-store.sh` performs a local ad
 
 ### Signed local integration test
 
-Run `scripts/test-host-status.sh` with a Developer ID Application signing identity to test a real sandboxed reader and a separate signed status provider. This test uses temporary bundles and synthetic status. It does not start a remote session, require screen recording or contact the notary service. Override the signing identity with `CODESIGN_IDENTITY`.
+Run `scripts/test-host-status.sh` with a Developer ID Application signing identity to test a sandboxed Store client and a separate signed Host status and control service. This test uses temporary bundles and synthetic status. It does not start a remote session, require screen recording or contact the notary service. Override the signing identity with `CODESIGN_IDENTITY`.
 
-The three signed products share the macOS [team-prefixed App Group](https://developer.apple.com/documentation/xcode/accessing-app-group-containers) `<TeamID>.screenswoop` for read-only status, the shared per-Mac device identity (`device-identity.key`), and shared host credentials/network settings. Direct and Host derive the team from their signing identity. The Store target uses `DEVELOPMENT_TEAM`. Ad-hoc builds omit the group and use a per-app fallback identity and settings file. Their embedded client and host functions remain available.
+The three signed products share the macOS [team-prefixed App Group](https://developer.apple.com/documentation/xcode/accessing-app-group-containers) `<TeamID>.screenswoop` for status and authenticated Host controls, the shared per-Mac device identity (`device-identity.key`), and shared host credentials/network settings. Direct and Host derive the team from their signing identity. The Store target uses `DEVELOPMENT_TEAM`. Ad-hoc builds omit the group and use a per-app fallback identity and settings file. Their embedded client and host functions remain available.
 
 ### Formal Mac App Store Archive (With Provisioning Profile & Distribution Certificate)
 

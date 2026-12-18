@@ -2,8 +2,10 @@
 // Licensed under the Apache License, Version 2.0
 
 import AppKit
+import Combine
 import Foundation
 import ScreenSwoopCommon
+import ServiceManagement
 import SwiftDeskCore
 import SwiftDeskHostCore
 import SwiftDeskHostFull
@@ -16,7 +18,6 @@ import SwiftUI
 @main
 struct ScreenSwoopHostApp: App {
     @NSApplicationDelegateAdaptor(HostAppDelegate.self) private var appDelegate
-    @Environment(\.openWindow) private var openWindow
     @StateObject private var hostController: HostServiceController
     @AppStorage(AppLanguage.storageKey) private var language = AppLanguage.system
 
@@ -66,7 +67,10 @@ struct ScreenSwoopHostApp: App {
                         }
                     }
                 )
-            }
+            },
+            standaloneLoginItemEnabled: { SMAppService.mainApp.status == .enabled },
+            setStandaloneLoginItemEnabled: Self.setLoginItemEnabled,
+            quitStandaloneHost: HostAppDelegate.quitFromControl
         )
         _hostController = StateObject(wrappedValue: controller)
         HostAppDelegate.sharedController = controller
@@ -83,18 +87,23 @@ struct ScreenSwoopHostApp: App {
             AppIcons.menuBarIcon.accessibilityLabel(title)
         }
         .menuBarExtraStyle(.window)
+        .onChange(of: title) { _, title in appDelegate.updateSettingsTitle(title) }
+    }
 
-        Window(title, id: "host-settings") {
-            HostSettingsWindowView(controller: hostController)
-                .appLocalized()
-                .tint(DeskStyle.accent)
+    @MainActor
+    private static func setLoginItemEnabled(_ enabled: Bool) -> Bool {
+        let service = SMAppService.mainApp
+        if enabled && service.status == .requiresApproval {
+            SMAppService.openSystemSettingsLoginItems()
+            return true
         }
-        .defaultSize(width: 640, height: 680)
-        .windowResizability(.contentMinSize)
-        // Capture the scene action before any popover or settings view exists.
-        // With Store owning the menu, neither view may have appeared yet.
-        .onChange(of: hostController.showsHostMenu, initial: true) { _, _ in
-            appDelegate.openSettingsWindow = openWindow
+        let registered = service.status == .enabled || service.status == .requiresApproval
+        guard enabled != registered else { return true }
+        do {
+            if enabled { try service.register() } else { try service.unregister() }
+            return true
+        } catch {
+            return false
         }
     }
 
@@ -102,6 +111,8 @@ struct ScreenSwoopHostApp: App {
     private static func relaunchBundle() -> Bool {
         let appURL = Bundle.main.bundleURL
         guard appURL.pathExtension == "app" else { return false }
+        let background = HostAppDelegate.sharedController?.managingStore != nil ||
+            CommandLine.arguments.contains("--background")
         let relaunch = Process()
         relaunch.executableURL = URL(fileURLWithPath: "/bin/sh")
         relaunch.standardInput = FileHandle.nullDevice
@@ -110,14 +121,18 @@ struct ScreenSwoopHostApp: App {
         relaunch.arguments = ["-c", """
             for attempt in 1 2 3 4 5 6 7 8 9 10; do
                 if ! kill -0 "$1" 2>/dev/null; then
+                    if [ "$3" = background ]; then
+                        exec /usr/bin/open -gn "$2" --args --background
+                    fi
                     exec /usr/bin/open -n "$2"
                 fi
                 sleep 0.5
             done
-            """, "screenswoop-host-reopen", String(ProcessInfo.processInfo.processIdentifier), appURL.path]
+            """, "screenswoop-host-reopen", String(ProcessInfo.processInfo.processIdentifier),
+            appURL.path, background ? "background" : "normal"]
         do {
             try relaunch.run()
-            NSApp.terminate(nil)
+            HostAppDelegate.quitFromControl()
             return true
         } catch {
             return false
@@ -128,14 +143,31 @@ struct ScreenSwoopHostApp: App {
 @MainActor
 final class HostAppDelegate: NSObject, NSApplicationDelegate {
     static weak var sharedController: HostServiceController?
-    var openSettingsWindow: OpenWindowAction?
+    private var settingsWindow: NSWindowController?
+    private var managementObservation: AnyCancellable?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if Bundle.main.bundleURL.pathExtension != "app",
            let icon = AppIcons.applicationIcon {
             NSApp.applicationIconImage = icon
         }
-        Self.sharedController?.startLifecycle()
+        guard let controller = Self.sharedController else { return }
+        managementObservation = controller.$managingStore.sink { [weak self] store in
+            guard store != nil else { return }
+            Task { @MainActor [weak self] in
+                guard Self.sharedController?.managingStore != nil else { return }
+                self?.settingsWindow?.close()
+                self?.settingsWindow = nil
+            }
+        }
+        controller.startLifecycle()
+        if !CommandLine.arguments.contains("--background") {
+            Task { @MainActor [weak self] in
+                await controller.waitForTransition()
+                guard controller.managingStore == nil else { return }
+                self?.openConfigurationWindow()
+            }
+        }
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -143,18 +175,73 @@ final class HostAppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard Self.sharedController?.showsHostMenu != false || Self.sharedController?.managingStore != nil else {
+            return false
+        }
+        if let store = Self.sharedController?.managingStore,
+           let pid = store.runningPID,
+           let app = NSRunningApplication(processIdentifier: pid),
+           !app.isTerminated, app.bundleIdentifier == store.bundleIdentifier {
+            HostAppDiscovery.openTrustedApp(store) { [weak self] opened in
+                guard !opened else { return }
+                Task { @MainActor [weak self] in self?.openConfigurationWindow() }
+            }
+            return false
+        }
         openConfigurationWindow()
         return false
     }
 
     func openConfigurationWindow() {
-        openSettingsWindow?(id: "host-settings")
-        NSApp.activate(ignoringOtherApps: true)
+        guard !terminating, let controller = Self.sharedController else { return }
+        if settingsWindow == nil {
+            let window = NSWindow(
+                contentRect: NSRect(x: 0, y: 0, width: 640, height: 680),
+                styleMask: [.titled, .closable, .miniaturizable, .resizable],
+                backing: .buffered,
+                defer: false
+            )
+            window.isReleasedWhenClosed = false
+            window.contentViewController = NSHostingController(rootView: HostSettingsWindowView(controller: controller)
+                .appLocalized()
+                .tint(DeskStyle.accent))
+            window.contentMinSize = NSSize(width: 560, height: 440)
+            window.setContentSize(NSSize(width: 640, height: 680))
+            let language = UserDefaults.standard.string(forKey: AppLanguage.storageKey).flatMap(AppLanguage.init(rawValue:)) ?? .system
+            window.title = Localization(language)("ScreenSwoop Host")
+            window.center()
+            settingsWindow = NSWindowController(window: window)
+        }
+        settingsWindow?.showWindow(nil)
+        NSApp.activate()
+    }
+
+    func updateSettingsTitle(_ title: String) {
+        settingsWindow?.window?.title = title
     }
 
     private var terminating = false
+    private static var stoppingFromControl = false
+    private static var shutdownComplete = false
+
+    // Calling terminate() from a main-queue callback enters AppKit's nested
+    // termination loop, which cannot run the main-actor task needed to reply.
+    // Drain first and give AppKit a synchronous answer when we are done.
+    static func quitFromControl() {
+        guard !stoppingFromControl else { return }
+        stoppingFromControl = true
+        Task { @MainActor in
+            // Allow the IPC reply to leave the socket before closing the server.
+            try? await Task.sleep(for: .milliseconds(150))
+            await sharedController?.stopLifecycle()
+            shutdownComplete = true
+            NSApp.terminate(nil)
+        }
+    }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if Self.shutdownComplete { return .terminateNow }
+        if Self.stoppingFromControl { return .terminateCancel }
         if !terminating {
             terminating = true
             Task { @MainActor in

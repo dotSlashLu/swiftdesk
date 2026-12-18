@@ -274,7 +274,9 @@ final class HostCapabilitiesAndIntegrationTests: XCTestCase {
             bonjourAdvertising: true,
             relayConfigured: false,
             deviceID: "1111-2222-3333-4444",
-            capabilities: .fullDefault
+            capabilities: .fullDefault,
+            permissionState: HostPermissionState(screenRecording: false, accessibility: true, postEvents: false),
+            allowsInput: true
         )
         let path = "/tmp/sw-\(UUID().uuidString)"
         func check(_ value: LocalHostStatusSnapshot, pid: Int32 = getpid(),
@@ -291,6 +293,8 @@ final class HostCapabilitiesAndIntegrationTests: XCTestCase {
         XCTAssertEqual(fetched?.isSharing, true)
         XCTAssertEqual(fetched?.listeningPort, 24800)
         XCTAssertEqual(fetched?.activeSessionCount, 2)
+        XCTAssertEqual(fetched?.permissionState, expected.permissionState)
+        XCTAssertEqual(fetched?.allowsInput, true)
         let wrongBundle = try await check(expected, bundleID: "other")
         XCTAssertNil(wrongBundle)
         let untrusted = try await check(expected, trusted: false)

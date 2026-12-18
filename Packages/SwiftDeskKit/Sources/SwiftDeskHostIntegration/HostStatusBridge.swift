@@ -8,6 +8,18 @@ import Security
 import SwiftDeskCore
 import SwiftDeskHostCore
 
+public struct LocalHostSession: Codable, Sendable, Equatable, Identifiable {
+    public let id: UUID
+    public let clientName: String
+    public let clientDeviceID: String
+
+    public init(id: UUID, clientName: String, clientDeviceID: String) {
+        self.id = id
+        self.clientName = clientName
+        self.clientDeviceID = clientDeviceID
+    }
+}
+
 /// Read-only status. Never include passwords, tokens or private keys.
 public struct LocalHostStatusSnapshot: Codable, Sendable, Equatable {
     public static let currentProtocolVersion = 1
@@ -17,9 +29,20 @@ public struct LocalHostStatusSnapshot: Codable, Sendable, Equatable {
     public let channel: DistributionChannel
     public let edition: HostEdition
     public let pid: Int32
+    /// Listener ownership, independent of macOS permission grants.
     public let isSharing: Bool
+    /// The serving process checks its own grants when answering a verified query.
+    public var permissionState: HostPermissionState?
+    public let allowsInput: Bool?
     /// Only set by a standalone Host that has user consent and is waiting for Store to drain.
     public let awaitingStoreRelease: Bool?
+    public let incomingEnabled: Bool?
+    public let controlAvailable: Bool?
+    public let sessions: [LocalHostSession]?
+    public let launchAtLogin: Bool?
+    public let relayConnected: Bool?
+    public let hasServiceError: Bool?
+    public let isUsingTemporaryPassword: Bool?
     public let listeningPort: UInt16?
     public let activeSessionCount: Int
     public let bonjourAdvertising: Bool
@@ -41,7 +64,16 @@ public struct LocalHostStatusSnapshot: Codable, Sendable, Equatable {
         relayConfigured: Bool,
         deviceID: String,
         capabilities: HostCapabilities,
+        permissionState: HostPermissionState? = nil,
+        allowsInput: Bool? = nil,
         awaitingStoreRelease: Bool? = nil,
+        incomingEnabled: Bool? = nil,
+        controlAvailable: Bool? = nil,
+        sessions: [LocalHostSession]? = nil,
+        launchAtLogin: Bool? = nil,
+        relayConnected: Bool? = nil,
+        hasServiceError: Bool? = nil,
+        isUsingTemporaryPassword: Bool? = nil,
         timestamp: Date = Date()
     ) {
         self.protocolVersion = protocolVersion
@@ -50,7 +82,16 @@ public struct LocalHostStatusSnapshot: Codable, Sendable, Equatable {
         self.edition = edition
         self.pid = pid
         self.isSharing = isSharing
+        self.permissionState = permissionState
+        self.allowsInput = allowsInput
         self.awaitingStoreRelease = awaitingStoreRelease
+        self.incomingEnabled = incomingEnabled
+        self.controlAvailable = controlAvailable
+        self.sessions = sessions
+        self.launchAtLogin = launchAtLogin
+        self.relayConnected = relayConnected
+        self.hasServiceError = hasServiceError
+        self.isUsingTemporaryPassword = isUsingTemporaryPassword
         self.listeningPort = listeningPort
         self.activeSessionCount = activeSessionCount
         self.bonjourAdvertising = bonjourAdvertising
@@ -66,9 +107,9 @@ public struct LocalHostStatusSnapshot: Codable, Sendable, Equatable {
 enum StatusSocket {
     static let maxBytes = 64 * 1024
 
-    static func path(team: String, pid: pid_t) -> String? {
+    static func path(team: String, pid: pid_t, prefix: String = "s") -> String? {
         guard !team.isEmpty, pid > 0 else { return nil }
-        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: team + ".screenswoop")?.appendingPathComponent("s-\(pid)").path
+        return FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: team + ".screenswoop")?.appendingPathComponent("\(prefix)-\(pid)").path
     }
 
     static func open(_ path: String, server: Bool) -> Int32? {

@@ -158,6 +158,7 @@ public enum HostAppDiscovery {
     @MainActor
     public static func openTrustedApp(
         _ app: DiscoveredScreenSwoopApp,
+        inBackground: Bool = false,
         completion: (@Sendable (Bool) -> Void)? = nil
     ) {
         guard app.trust.isTrusted,
@@ -166,7 +167,8 @@ public enum HostAppDiscovery {
             return
         }
         let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
+        config.activates = !inBackground
+        if inBackground { config.arguments = ["--background"] }
         NSWorkspace.shared.openApplication(at: app.bundleURL, configuration: config) { runningApp, error in
             completion?(runningApp != nil && error == nil)
         }

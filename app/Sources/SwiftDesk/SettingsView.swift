@@ -52,6 +52,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
 struct SettingsView: View {
     var previewTab: SettingsTab? = nil
     var previewNetwork: NetworkSettings? = nil
+    var inlineHostOptions = false
     private var activeTab: SettingsTab { previewTab ?? tab }
     @EnvironmentObject private var core: CoreClient
     @Environment(\.l10n) private var l10n
@@ -73,6 +74,18 @@ struct SettingsView: View {
 
     private var isDirty: Bool { savedNetwork.map { $0 != network } ?? false }
 
+    private var hostStatusTitle: String {
+        if let host = core.managedHost, !core.basicHostingActive { return host.statusTitle }
+        return core.status?.hostStatusTitle ?? "Host stopped"
+    }
+
+    private var hostReady: Bool {
+        if let host = core.managedHost, !core.basicHostingActive {
+            return host.status.isSharing && host.grants.readyForScreenSharing
+        }
+        return core.status?.hostRunning == true && core.status?.hostingPaused != true
+    }
+
     private var canEditNetwork: Bool { core.connected && savedNetwork != nil && !savingNetwork }
 
     private var isSelfHosted: Bool {
@@ -80,14 +93,33 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        HStack(spacing: 0) {
-            sidebar
-            Divider()
-            detail
+        Group {
+            if inlineHostOptions {
+                DeskCard {
+                    VStack(alignment: .leading, spacing: 16) {
+                        DisclosureGroup(l10n("Security")) { securityPane.padding(.top, 14) }
+                        Divider()
+                        DisclosureGroup(l10n("Incoming session permissions")) {
+                            incomingPermissions.padding(.top, 14)
+                        }
+                        Divider()
+                        DisclosureGroup(l10n("Network")) {
+                            networkPane.padding(.top, 14)
+                            footer
+                        }
+                    }
+                }
+            } else {
+                HStack(spacing: 0) {
+                    sidebar
+                    Divider()
+                    detail
+                }
+                .frame(width: 860, height: 640)
+                .background(Color(nsColor: .windowBackgroundColor))
+            }
         }
-        .frame(width: 860, height: 640)
         .font(DeskStyle.body)
-        .background(Color(nsColor: .windowBackgroundColor))
         .onChange(of: core.connected, initial: true) { _, connected in
             if connected {
                 loadNetworkSettings()
@@ -125,9 +157,9 @@ struct SettingsView: View {
             Divider()
             HStack(spacing: 6) {
                 Circle()
-                    .fill(core.status?.hostRunning == true && core.status?.hostingPaused != true ? Color.green : Color.orange)
+                    .fill(hostReady ? Color.green : Color.orange)
                     .frame(width: 6, height: 6)
-                Text(l10n(core.status?.hostStatusTitle ?? "Host stopped"))
+                Text(l10n(hostStatusTitle))
                     .font(DeskStyle.detail)
                     .foregroundStyle(.secondary)
                 Spacer()
@@ -359,7 +391,7 @@ struct SettingsView: View {
             SettingsCard(l10n("Host service")) {
                 SettingsValueRow(
                     l10n("Status"),
-                    value: l10n(core.status?.hostStatusTitle ?? "Host stopped")
+                    value: l10n(hostStatusTitle)
                 )
                 if core.status?.screenLocked == true {
                     Label(l10n("The host screen is locked. Unlock it to control apps and move windows."), systemImage: "lock.fill")
@@ -457,6 +489,7 @@ struct SettingsView: View {
     }
 
     private var configurableIncomingPermissions: [IncomingPermission] {
+        if core.managedHost != nil { return [.keyboard, .audio, .clipboard, .fileTransfer] }
         if core.localHostEdition == .basic {
             return [.audio, .clipboard]
         }
@@ -464,6 +497,17 @@ struct SettingsView: View {
     }
 
     private var permissionsPane: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            incomingPermissions
+            if let host = core.managedHost {
+                ManagedHostSetup(core: core, host: host).id(host.id)
+            } else {
+                HostSetupView()
+            }
+        }
+    }
+
+    private var incomingPermissions: some View {
         VStack(alignment: .leading, spacing: 16) {
             if core.status?.hostPreferences != nil {
                 SettingsCard(l10n("Incoming session permissions")) {
@@ -486,7 +530,6 @@ struct SettingsView: View {
                     }
                 }
             }
-            HostSetupView()
         }
     }
 

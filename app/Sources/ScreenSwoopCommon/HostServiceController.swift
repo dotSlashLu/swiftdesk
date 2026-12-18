@@ -127,6 +127,7 @@ public final class HostServiceController: ObservableObject {
     @Published public private(set) var activeSessions: [HostSessionSummary] = []
     @Published public private(set) var peerHosts: [PeerHostOverview] = []
     @Published public private(set) var handoff: HostHandoff = .none
+    @Published public private(set) var managingStore: DiscoveredScreenSwoopApp?
     @Published public private(set) var showsHostMenu = true
     @Published public private(set) var ownershipConflict: HostOwnershipDecision?
     @Published public private(set) var permissionState: HostPermissionState
@@ -153,11 +154,16 @@ public final class HostServiceController: ObservableObject {
     private var knownPermanentPassword: String
     private var statusTask: Task<Void, Never>?
     private var statusServer: LocalHostStatusServer?
+    private var controlServer: LocalHostControlServer?
+    private var listenerUsesTemporaryPassword = false
     private var basicSuspended = false
     private var discoverySequence = 0
     private var peerRefreshTask: Task<Void, Never>?
     private let fileHandlersBuilder: ((@escaping @Sendable () -> Bool, @escaping @Sendable () -> Bool) -> FileTransferHandlers?)?
     private let logger: (@Sendable (String) -> Void)?
+    private let standaloneLoginItemEnabled: (@MainActor () -> Bool)?
+    private let setStandaloneLoginItemEnabled: (@MainActor (Bool) -> Bool)?
+    private let quitStandaloneHost: (@MainActor () -> Void)?
 
     private enum Keys {
         /// Per-app opt-in that drives Store ↔ Host handoff; never shared across apps.
@@ -173,18 +179,23 @@ public final class HostServiceController: ObservableObject {
         defaults: UserDefaults = .standard,
         sharedDefaults: UserDefaults? = nil,
         fileHandlersBuilder: ((@escaping @Sendable () -> Bool, @escaping @Sendable () -> Bool) -> FileTransferHandlers?)? = nil,
-        logger: (@Sendable (String) -> Void)? = nil
+        logger: (@Sendable (String) -> Void)? = nil,
+        standaloneLoginItemEnabled: (@MainActor () -> Bool)? = nil,
+        setStandaloneLoginItemEnabled: (@MainActor (Bool) -> Bool)? = nil,
+        quitStandaloneHost: (@MainActor () -> Void)? = nil
     ) {
         self.profile = profile
-        if profile.product.channel == .standaloneHost {
-            let store = HostAppDiscovery.discover(channel: .appStore, bundleIDs: profile.bundleIdentifiers)
-            self.showsHostMenu = !(store?.isRunning == true && store?.trust.isTrusted == true)
+        if profile.product.channel == .standaloneHost, CommandLine.arguments.contains("--background") {
+            self.showsHostMenu = false
         }
         self.defaults = defaults
         let shared = sharedDefaults ?? profile.sharedDefaults ?? defaults
         self.sharedDefaults = shared
         self.fileHandlersBuilder = fileHandlersBuilder
         self.logger = logger
+        self.standaloneLoginItemEnabled = standaloneLoginItemEnabled
+        self.setStandaloneLoginItemEnabled = setStandaloneLoginItemEnabled
+        self.quitStandaloneHost = quitStandaloneHost
         self.identity = Self.loadIdentity(profile: profile)
         let runtime = profile.makeHostRuntime()
         self.hostRuntime = runtime
@@ -245,6 +256,15 @@ public final class HostServiceController: ObservableObject {
 
     public var isHostingPaused: Bool { !preferences.incomingEnabled }
 
+    /// The current authentication policy selects only one password.
+    public var usesTemporaryPassword: Bool {
+        preferences.passwordMode == .temporary || !permanentPasswordSet
+    }
+
+    public var canCopyTemporaryPassword: Bool {
+        usesTemporaryPassword && listenerUsesTemporaryPassword && isRunning && !isTransitioning
+    }
+
     public var trustedStandaloneHost: PeerHostOverview? {
         peerHosts.first { $0.app.channel == .standaloneHost && $0.app.trust.isTrusted }
     }
@@ -277,6 +297,15 @@ public final class HostServiceController: ObservableObject {
         guard !lifecycleActive else { return }
         lifecycleActive = true
         startStatusServerIfNeeded()
+        if profile.product.channel == .standaloneHost, statusServer != nil {
+            controlServer = LocalHostControlServer(bundleIDs: profile.bundleIdentifiers, temporaryPassword: { [weak self] in
+                guard let self, self.lifecycleActive else { return nil }
+                self.applySharedSettingsIfNeeded()
+                return self.canCopyTemporaryPassword ? self.temporaryPassword : nil
+            }) { [weak self] command in
+                self?.handleStandaloneControl(command) ?? false
+            }
+        }
         startPeerMonitor()
         reconcile()
     }
@@ -287,6 +316,8 @@ public final class HostServiceController: ObservableObject {
         peerRefreshTask = nil
         statusTask?.cancel()
         statusTask = nil
+        controlServer?.stop()
+        controlServer = nil
         statusServer?.stop()
         statusServer = nil
         reconcile()
@@ -395,7 +426,12 @@ public final class HostServiceController: ObservableObject {
         guard sequence == discoverySequence, !Task.isCancelled else { return }
         peerHosts = peers
         if profile.product.channel == .standaloneHost {
-            showsHostMenu = !peers.contains { $0.app.channel == .appStore && $0.app.isRunning && $0.app.trust.isTrusted }
+            let manager = controlServer == nil ? nil : peers.first(where: {
+                $0.app.channel == .appStore && $0.app.isRunning && $0.app.trust.isTrusted &&
+                    $0.status?.controlAvailable == true
+            })?.app
+            if managingStore != manager { managingStore = manager }
+            if showsHostMenu != (manager == nil) { showsHostMenu = manager == nil }
             if handoff == .waitForAccess { _ = refreshPermissions() }
         }
         guard lifecycleActive, !isTransitioning, preferences.incomingEnabled,
@@ -509,12 +545,14 @@ public final class HostServiceController: ObservableObject {
         let relayConfig = relayProvider.resolveRelayConfiguration()
         let hostName = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
 
+        let permanentPassword = sharedDefaults.string(forKey: Keys.permanentPassword) ?? ""
+        let useTemporaryPassword = preferences.passwordMode == .temporary || permanentPassword.isEmpty
         let host = SwiftDeskHost(configuration: SwiftDeskHostConfiguration(
             files: files,
             identity: identity,
             hostName: hostName,
             port: desiredPort,
-            password: currentHostPassword(),
+            password: useTemporaryPassword ? temporaryPassword : permanentPassword,
             advertiseBonjour: networkSettings.lanDiscoveryEnabled,
             lockScreenOnDisconnect: runtime.edition == .full,
             relay: relayConfig,
@@ -543,6 +581,7 @@ public final class HostServiceController: ObservableObject {
                 return
             }
             isRunning = true
+            listenerUsesTemporaryPassword = useTemporaryPassword
             boundPort = actualPort
             serviceError = nil
             logger?("host started (\(runtime.edition.rawValue)) on UDP \(actualPort) ID=\(identity.deviceID)")
@@ -569,6 +608,7 @@ public final class HostServiceController: ObservableObject {
 
     private func stopHost() async {
         serverID = nil
+        listenerUsesTemporaryPassword = false
         serviceError = nil
         let current = hostServer
         hostServer = nil
@@ -613,6 +653,14 @@ public final class HostServiceController: ObservableObject {
         reconcile()
     }
 
+    @discardableResult
+    public func copyTemporaryPassword() -> Bool {
+        applySharedSettingsIfNeeded()
+        guard canCopyTemporaryPassword else { return false }
+        NSPasteboard.general.clearContents()
+        return NSPasteboard.general.setString(temporaryPassword, forType: .string)
+    }
+
     public func setPermission(_ permission: IncomingPermission, enabled: Bool) {
         sharedDefaults.set(enabled, forKey: Keys.permissionPrefix + permission.rawValue)
         reloadPolicy()
@@ -655,34 +703,58 @@ public final class HostServiceController: ObservableObject {
 
     // MARK: - Private
 
-    private func currentHostPassword() -> String {
-        let permanent = sharedDefaults.string(forKey: Keys.permanentPassword) ?? ""
-        switch preferences.passwordMode {
-        case .permanent:
-            return permanent.isEmpty ? temporaryPassword : permanent
-        case .temporary:
-            return temporaryPassword
-        case .both:
-            return permanent.isEmpty ? temporaryPassword : permanent
+    private func handleStandaloneControl(_ command: HostControlCommand) -> Bool {
+        guard profile.product.channel == .standaloneHost, lifecycleActive else { return false }
+        switch command {
+        case .setIncoming(let enabled):
+            guard preferences.incomingEnabled != enabled || (enabled && !isRunning && serviceError != nil) else { return true }
+            setIncomingEnabled(enabled)
+        case .requestPermission(let kind):
+            // The system privacy prompt can outlive the control socket's deadline.
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.lifecycleActive else { return }
+                NSApp.activate()
+                _ = self.requestPermission(kind)
+            }
+        case .copyTemporaryPassword:
+            return copyTemporaryPassword()
+        case .regenerateTemporaryPassword:
+            applySharedSettingsIfNeeded()
+            guard usesTemporaryPassword else { return false }
+            regenerateTemporaryPassword()
+        case .disconnect(let id):
+            guard hostServer != nil, activeSessions.contains(where: { $0.id == id }) else { return false }
+            disconnectSession(id)
+        case .disconnectAll:
+            disconnectAllSessions()
+        case .quit:
+            guard let quitStandaloneHost else { return false }
+            quitStandaloneHost()
+        case .restart:
+            return profile.relaunchApp?() ?? false
+        case .setLaunchAtLogin(let enabled):
+            return setStandaloneLoginItemEnabled?(enabled) ?? false
         }
+        return true
     }
 
     private func startStatusServerIfNeeded() {
         guard statusServer == nil else { return }
-        let snapshotBox = StatusSnapshotBox(initial: buildCurrentStatusSnapshot())
+        let snapshotBox = StatusSnapshotBox(initial: buildCurrentStatusSnapshot(), runtime: hostRuntime)
         statusServer = LocalHostStatusServer(bundleIDs: profile.bundleIdentifiers) { snapshotBox.snapshot }
         guard statusServer != nil else { return }
         statusTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                snapshotBox.update(self.buildCurrentStatusSnapshot())
+                snapshotBox.update(self.buildCurrentStatusSnapshot(), runtime: self.hostRuntime)
                 try? await Task.sleep(for: .milliseconds(500))
             }
         }
     }
 
     private func buildCurrentStatusSnapshot() -> LocalHostStatusSnapshot {
-        LocalHostStatusSnapshot(
+        let isStandalone = profile.product.channel == .standaloneHost
+        return LocalHostStatusSnapshot(
             bundleIdentifier: profile.effectiveBundleIdentifier,
             channel: profile.product.channel,
             edition: hostRuntime.edition,
@@ -693,9 +765,24 @@ public final class HostServiceController: ObservableObject {
             relayConfigured: !networkSettings.relay.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
             deviceID: identity.deviceID,
             capabilities: hostCapabilities,
-            awaitingStoreRelease: profile.product.channel == .standaloneHost &&
+            allowsInput: preferences.permissions[IncomingPermission.keyboard.rawValue],
+            awaitingStoreRelease: isStandalone &&
                 preferences.incomingEnabled && networkSettings.directAccessEnabled &&
-                (handoff == .waitForViewer || handoff == .waitForRelease)
+                (handoff == .waitForViewer || handoff == .waitForRelease),
+            incomingEnabled: isStandalone ? preferences.incomingEnabled : nil,
+            // Store advertises client support. Standalone advertises its open control socket.
+            controlAvailable: isStandalone ? controlServer != nil : (profile.product.channel == .appStore ? true : nil),
+            sessions: isStandalone ? activeSessions.prefix(32).map {
+                LocalHostSession(
+                    id: $0.id,
+                    clientName: String(decoding: $0.clientName.utf8.prefix(192), as: UTF8.self),
+                    clientDeviceID: String(decoding: $0.clientDeviceID.utf8.prefix(64), as: UTF8.self)
+                )
+            } : nil,
+            launchAtLogin: isStandalone ? standaloneLoginItemEnabled?() : nil,
+            relayConnected: isStandalone ? relayConnected : nil,
+            hasServiceError: isStandalone ? serviceError != nil : nil,
+            isUsingTemporaryPassword: isStandalone ? usesTemporaryPassword : nil
         )
     }
 
@@ -730,17 +817,24 @@ public final class HostServiceController: ObservableObject {
 
 private final class StatusSnapshotBox: @unchecked Sendable {
     private let lock = NSLock()
-    private var _snapshot: LocalHostStatusSnapshot
+    private var source: (LocalHostStatusSnapshot, any HostRuntime)
 
-    init(initial: LocalHostStatusSnapshot) {
-        self._snapshot = initial
+    init(initial: LocalHostStatusSnapshot, runtime: any HostRuntime) {
+        source = (initial, runtime)
     }
 
     var snapshot: LocalHostStatusSnapshot {
-        lock.withLock { _snapshot }
+        let (cached, runtime) = lock.withLock { source }
+        var result = cached
+        // Preflight only on the socket queue, after peer verification. The Host
+        // window may be closed for the entire time permissions are changing.
+        if result.edition == .full {
+            result.permissionState = runtime.permissionState()
+        }
+        return result
     }
 
-    func update(_ next: LocalHostStatusSnapshot) {
-        lock.withLock { _snapshot = next }
+    func update(_ next: LocalHostStatusSnapshot, runtime: any HostRuntime) {
+        lock.withLock { source = (next, runtime) }
     }
 }
